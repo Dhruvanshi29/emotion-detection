@@ -410,9 +410,10 @@ for (const path of ['dashboard', 'chat?c=c1', 'journal', 'voice', 'video', 'well
           const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim())
           if (own && el.offsetWidth && parseFloat(getComputedStyle(el).fontSize) < 12) found.push(`tiny: ${el.textContent?.trim().slice(0, 30)}`)
         }
-        if (document.documentElement.scrollWidth > innerWidth) found.push('scrolls sideways')
         return found
       })
+      // Phones zoom out to fit a page that is too wide, so innerWidth grows with it.
+      if (await page.evaluate(() => document.documentElement.scrollWidth) > page.viewportSize()!.width) problems.push('scrolls sideways')
       expect(problems).toEqual([])
       const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
       expect(axe.violations.filter((v) => ['serious', 'critical'].includes(v.impact ?? '')).map((v) => `${v.id}: ${v.nodes.map((n) => `${n.target} ${n.any[0]?.message ?? ''}`).join(' | ')}`)).toEqual([])

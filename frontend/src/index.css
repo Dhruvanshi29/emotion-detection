@@ -301,6 +301,8 @@ h1, h2, h3 { text-wrap: balance; }
   .app-header__greeting, .privacy-chip { display: none; }
   .app-header__brand { display: block; }
   .live-chip.is-live { display: none; }
+  /* Hangs below the header: beside the buttons it made the page wider than a phone. */
+  .app-header .live-chip { position: absolute; top: calc(100% + .3rem); right: 1rem; padding: .25rem .6rem; background: var(--paper); pointer-events: none; }
   .app-content { min-height: calc(100vh - 132px); padding: 1.2rem 1rem 6rem; }
   .mobile-nav { position: fixed; z-index: 50; inset: auto .65rem .65rem; display: grid; grid-template-columns: repeat(5,1fr); padding: .35rem; border: 1px solid var(--line); border-radius: 1rem; background: rgba(255,253,248,.94); box-shadow: 0 14px 40px rgba(28,46,38,.2); backdrop-filter: blur(14px); }
   .mobile-more { position: fixed; z-index: 49; inset: auto .65rem 5.2rem; max-height: calc(100vh - 8rem); overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; padding: .6rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--paper); box-shadow: 0 14px 40px rgba(28,46,38,.2); }
