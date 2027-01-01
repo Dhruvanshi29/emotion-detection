@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { HelpCard } from '../components/HelpLines'
 import { Skeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
+import { formatDateTime as formatDate } from '../lib/format'
 import { useAuth } from '../lib/auth'
 import { useDraft } from '../lib/draft'
 import { deleteWithUndo, useHidden } from '../lib/notice'
@@ -55,16 +56,6 @@ const MOOD_LABELS: Record<number, string> = {
 function moodEmoji(mood: number | null): string {
   if (mood === null) return '·'
   return ({ 1: '😞', 2: '🙁', 3: '😐', 4: '🙂', 5: '😄' } as Record<number, string>)[mood] ?? '·'
-}
-
-function formatDate(iso: string): string {
-  const d = new Date(iso)
-  return d.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  })
 }
 
 export default function JournalPage() {

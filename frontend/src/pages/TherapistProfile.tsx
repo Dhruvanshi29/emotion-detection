@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { PageSkeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
+import { formatPriceRange } from '../lib/format'
 import { convertWeekMinute, isTimeZone, myTimeZone } from '../lib/timezone'
 
 type AvailabilitySlot = {
@@ -77,11 +78,7 @@ function localHours(slots: AvailabilitySlot[], zone: string | null) {
 }
 
 function fmtPrice(t: Detail): string {
-  if (t.session_price_min == null && t.session_price_max == null) return '—'
-  const min = t.session_price_min ?? t.session_price_max
-  const max = t.session_price_max ?? t.session_price_min
-  if (min === max) return `${min} ${t.currency}`
-  return `${min}–${max} ${t.currency}`
+  return formatPriceRange(t.session_price_min, t.session_price_max, t.currency)
 }
 
 export default function TherapistProfilePage() {
@@ -196,13 +193,13 @@ export default function TherapistProfilePage() {
       </div>
 
       <section className="mt-6">
-        <h2 className="text-sm font-semibold uppercase text-slate-500">About</h2>
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">About</h2>
         <p className="mt-2 text-sm whitespace-pre-wrap leading-relaxed">{data.bio}</p>
       </section>
 
       <section className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-6">
         <div>
-          <h2 className="text-sm font-semibold uppercase text-slate-500">Specializations</h2>
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">Specializations</h2>
           <div className="mt-2 flex flex-wrap gap-1">
             {data.specializations.map((s) => (
               <span key={s} className="text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-1">
@@ -212,7 +209,7 @@ export default function TherapistProfilePage() {
           </div>
         </div>
         <div>
-          <h2 className="text-sm font-semibold uppercase text-slate-500">Languages</h2>
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">Languages</h2>
           <div className="mt-2 flex flex-wrap gap-1">
             {data.languages.map((l) => (
               <span key={l} className="text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-1">
@@ -224,7 +221,7 @@ export default function TherapistProfilePage() {
       </section>
 
       <section className="mt-6">
-        <h2 className="text-sm font-semibold uppercase text-slate-500">Modality</h2>
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">Modality</h2>
         <div className="mt-2 text-sm">
           {data.offers_online ? '✓ Online' : '— Online'}
           <span className="mx-3 text-slate-500">|</span>
@@ -233,7 +230,7 @@ export default function TherapistProfilePage() {
       </section>
 
       <section className="mt-6">
-        <h2 className="text-sm font-semibold uppercase text-slate-500">Availability</h2>
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">Availability</h2>
         {data.availability.length === 0 ? (
           <div className="text-sm text-slate-500 mt-2 italic">Not published.</div>
         ) : (
@@ -254,7 +251,7 @@ export default function TherapistProfilePage() {
       </section>
 
       <section className="mt-6">
-        <h2 className="text-sm font-semibold uppercase text-slate-500">Contact</h2>
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">Contact</h2>
         <ul className="mt-2 text-sm space-y-1">
           {data.website_url && (
             <li>
@@ -313,7 +310,7 @@ export default function TherapistProfilePage() {
               onChange={(e) => setReportNotes(e.target.value)}
             />
             <button
-              className="rounded-md bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-sm px-3 py-1.5"
+              className="rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm px-3 py-1.5"
               disabled={reportBusy}
               onClick={() => void submitReport()}
             >

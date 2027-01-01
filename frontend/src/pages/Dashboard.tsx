@@ -85,7 +85,7 @@ function StatCard({
 }) {
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-      <div className="text-xs uppercase text-slate-500">{label}</div>
+      <div className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">{label}</div>
       <div className="text-2xl font-semibold mt-1">{value}</div>
       {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
     </div>
@@ -342,7 +342,7 @@ export default function DashboardPage() {
           <details>
             <summary className="w-fit cursor-pointer rounded-md py-2 font-semibold text-indigo-600">See more about your days</summary>
             <div className="my-4">
-              <label htmlFor="dashboard-window" className="text-xs uppercase text-slate-500 mr-2">
+              <label htmlFor="dashboard-window" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300 mr-2">
                 Show the last
               </label>
               <select
@@ -408,14 +408,14 @@ export default function DashboardPage() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
                   How your words leaned
                 </h2>
                 <SentimentBar summary={summary} />
               </div>
 
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
                   Your mood, day by day
                 </h2>
                 {trends && trends.points.length > 0 ? (
@@ -433,13 +433,13 @@ export default function DashboardPage() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
                   Feelings that came up
                 </h2>
                 {emotions && <EmotionDistribution counts={emotions.by_emotion} />}
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
                   Where they came up
                 </h2>
                 {emotions && (
@@ -464,7 +464,7 @@ export default function DashboardPage() {
             </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
                 What stands out
               </h2>
               {insights && insights.highlights.length > 0 ? (

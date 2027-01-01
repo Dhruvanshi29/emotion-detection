@@ -197,7 +197,7 @@ export default function MemoryPage() {
       <div className="grid grid-cols-1 md:grid-cols-[1fr_360px] gap-6">
         <section>
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 mb-6">
-            <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
               {editing ? 'Edit memory' : 'Add memory'}
             </h2>
             <div className="space-y-3">
@@ -264,7 +264,7 @@ export default function MemoryPage() {
             </div>
           </div>
 
-          <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
             Saved memories ({memories.length})
           </h2>
           {loading ? (
@@ -341,7 +341,7 @@ export default function MemoryPage() {
 
         <aside className="space-y-6">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-            <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
               Search
             </h2>
             <div className="flex gap-2">
@@ -387,7 +387,7 @@ export default function MemoryPage() {
           </div>
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-            <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
               Find memories in text
             </h2>
             <textarea

@@ -4,6 +4,7 @@ import { Skeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
 import { deleteWithUndo, notify, useHidden } from '../lib/notice'
 import { myTimeZone, nowIn, timeZones } from '../lib/timezone'
+import { formatDateTime } from '../lib/format'
 import { useAction } from '../lib/useAction'
 
 type Reminder = {
@@ -65,9 +66,7 @@ const WEEKDAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S']
 const WEEKDAY_FULL = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 function fmtWhen(iso: string | null): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  return d.toLocaleString()
+  return iso ? formatDateTime(iso) : '—'
 }
 
 export default function RemindersPage() {
@@ -202,7 +201,7 @@ export default function RemindersPage() {
       <div className="grid grid-cols-1 md:grid-cols-[1fr_360px] gap-6">
         <section>
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 mb-6">
-            <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
               {editing ? 'Edit reminder' : 'New reminder'}
             </h2>
             <div className="space-y-3">
@@ -226,7 +225,7 @@ export default function RemindersPage() {
               />
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label htmlFor="reminders-kind" className="text-xs uppercase text-slate-500">Kind</label>
+                  <label htmlFor="reminders-kind" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">Kind</label>
                   <select
                     id="reminders-kind"
                     className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
@@ -241,7 +240,7 @@ export default function RemindersPage() {
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="reminders-recurrence" className="text-xs uppercase text-slate-500">
+                  <label htmlFor="reminders-recurrence" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">
                     Recurrence
                   </label>
                   <select
@@ -261,7 +260,7 @@ export default function RemindersPage() {
 
               {recurrence === 'weekly' && (
                 <div>
-                  <span id="reminders-weekdays" className="text-xs uppercase text-slate-500">
+                  <span id="reminders-weekdays" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">
                     Weekdays
                   </span>
                   <div role="group" aria-labelledby="reminders-weekdays" className="mt-1 flex flex-wrap gap-1">
@@ -289,7 +288,7 @@ export default function RemindersPage() {
 
               {recurrence === 'once' && (
                 <div>
-                  <label htmlFor="reminders-date" className="text-xs uppercase text-slate-500">
+                  <label htmlFor="reminders-date" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">
                     Date
                   </label>
                   <input
@@ -305,7 +304,7 @@ export default function RemindersPage() {
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label htmlFor="reminders-time" className="text-xs uppercase text-slate-500">Time</label>
+                  <label htmlFor="reminders-time" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">Time</label>
                   <input
                     id="reminders-time"
                     type="time"
@@ -315,7 +314,7 @@ export default function RemindersPage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="reminders-timezone" className="text-xs uppercase text-slate-500">
+                  <label htmlFor="reminders-timezone" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">
                     Time zone
                   </label>
                   <select
@@ -353,7 +352,7 @@ export default function RemindersPage() {
             </div>
           </div>
 
-          <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
             Your reminders ({reminders.length})
           </h2>
           {loading ? (
@@ -425,7 +424,7 @@ export default function RemindersPage() {
 
         <aside>
           <div className="flex items-baseline justify-between mb-3">
-            <h2 className="text-sm font-semibold uppercase text-slate-500">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
               Notifications
             </h2>
             {unread > 0 && (

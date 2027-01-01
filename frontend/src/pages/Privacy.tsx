@@ -159,7 +159,7 @@ export default function PrivacyPage() {
         <div className="space-y-8">
           {/* Consent */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-            <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
               What Saaya may use
             </h2>
             <ul className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -197,7 +197,7 @@ export default function PrivacyPage() {
 
           {/* Export */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-            <h2 className="text-sm font-semibold uppercase text-slate-500 mb-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-2">
               Export your data
             </h2>
             <p className="text-xs text-slate-500 mb-3">
@@ -214,7 +214,7 @@ export default function PrivacyPage() {
 
           {/* Category deletion */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-            <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
               Clear data by category
             </h2>
             <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -238,7 +238,7 @@ export default function PrivacyPage() {
 
           {/* Audit trail */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-            <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-3">
               Recent activity
             </h2>
             {audit.length === 0 ? (

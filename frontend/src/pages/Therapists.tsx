@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, errorMessage } from '../lib/api'
+import { formatPriceRange } from '../lib/format'
 
 type Summary = {
   id: string
@@ -65,11 +66,7 @@ const COUNTRIES = [
 ]
 
 function price(t: Summary): string {
-  if (t.session_price_min == null && t.session_price_max == null) return '—'
-  const min = t.session_price_min ?? t.session_price_max
-  const max = t.session_price_max ?? t.session_price_min
-  if (min === max) return `${min} ${t.currency}`
-  return `${min}–${max} ${t.currency}`
+  return formatPriceRange(t.session_price_min, t.session_price_max, t.currency)
 }
 
 export default function TherapistsPage() {
@@ -136,7 +133,7 @@ export default function TherapistsPage() {
 
           <div id="therapist-filters" className={`space-y-4 md:block ${showFilters ? '' : 'hidden'}`}>
             <div>
-              <label htmlFor="therapists-specialization" className="text-xs uppercase text-slate-500">Specialization</label>
+              <label htmlFor="therapists-specialization" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">Specialization</label>
               <select
                 id="therapists-specialization"
                 className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
@@ -153,7 +150,7 @@ export default function TherapistsPage() {
             </div>
 
             <div>
-              <label htmlFor="therapists-language" className="text-xs uppercase text-slate-500">Language</label>
+              <label htmlFor="therapists-language" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">Language</label>
               <select
                 id="therapists-language"
                 className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
@@ -170,7 +167,7 @@ export default function TherapistsPage() {
             </div>
 
             <div>
-              <label htmlFor="therapists-country" className="text-xs uppercase text-slate-500">Country</label>
+              <label htmlFor="therapists-country" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">Country</label>
               <select
                 id="therapists-country"
                 className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
@@ -186,7 +183,7 @@ export default function TherapistsPage() {
             </div>
 
             <div>
-              <label htmlFor="therapists-modality" className="text-xs uppercase text-slate-500">Modality</label>
+              <label htmlFor="therapists-modality" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">Modality</label>
               <select
                 id="therapists-modality"
                 className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
@@ -200,7 +197,7 @@ export default function TherapistsPage() {
             </div>
 
             <div>
-              <label htmlFor="therapists-sort" className="text-xs uppercase text-slate-500">Sort</label>
+              <label htmlFor="therapists-sort" className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">Sort</label>
               <select
                 id="therapists-sort"
                 className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"

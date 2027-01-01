@@ -1,0 +1,4 @@
+Inter and Newsreader are licensed under the SIL Open Font License 1.1.
+Inter: https://github.com/rsms/inter (OFL)
+Newsreader: https://github.com/productiontype/Newsreader (OFL)
+Full license: https://openfontlicense.org
