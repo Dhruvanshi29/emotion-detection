@@ -341,7 +341,7 @@ h1, h2, h3 { text-wrap: balance; }
 .app-content :is(input, select, textarea),
 .public-layout :is(input, select, textarea) { border-color: #6d7c75; }
 .dark .app-content :is(input, select, textarea),
-.dark .public-layout :is(input, select, textarea) { border-color: #5c6f67; }
+.dark .public-layout :is(input, select, textarea) { border-color: #667b72; }
 
 /* Smaller text makes iPhones zoom in when a field is tapped. */
 :is(input, select, textarea) { font-size: 1rem; }
