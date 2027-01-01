@@ -4,11 +4,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Optional
 
-from sqlalchemy import desc, select
+from sqlalchemy import delete, desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.emotion import EmotionEvent, EmotionScore
+from app.services import realtime
 from app.services.emotion.text import EmotionAnalyzer, TextEmotionResult
 
 
@@ -45,6 +46,23 @@ async def persist_result(
     """Persist a pre-computed analyzer result. Kept separate from analysis so
     endpoints can run the LLM call outside any DB transaction (Neon's SSL
     proxy will close idle connections held during long HTTP calls)."""
+    if source == "journal" and source_ref_id:
+        # One signal per entry. Re-reflecting or editing replaces the previous
+        # one; otherwise each click counted again in every dashboard chart.
+        stale = select(EmotionEvent.id).where(
+            EmotionEvent.user_id == user_id,
+            EmotionEvent.source == source,
+            EmotionEvent.source_ref_id == source_ref_id,
+        )
+        await db.execute(delete(EmotionScore).where(EmotionScore.event_id.in_(stale)))
+        await db.execute(
+            delete(EmotionEvent).where(
+                EmotionEvent.user_id == user_id,
+                EmotionEvent.source == source,
+                EmotionEvent.source_ref_id == source_ref_id,
+            )
+        )
+
     event = EmotionEvent(
         user_id=user_id,
         source=source,
@@ -65,7 +83,48 @@ async def persist_result(
 
     await db.commit()
     await db.refresh(event)
+    realtime.publish(user_id, "emotion", source=source, ref_id=source_ref_id)
     return event
+
+
+async def delete_check_in(db: AsyncSession, *, user_id: str, event_id: str) -> bool:
+    """Take back a mood tap. Signals from chats or journals follow their source."""
+    event = (
+        await db.execute(
+            select(EmotionEvent)
+            .where(
+                EmotionEvent.id == event_id,
+                EmotionEvent.user_id == user_id,
+                EmotionEvent.source == "adhoc",
+                EmotionEvent.source_ref_id.is_(None),
+            )
+            .options(selectinload(EmotionEvent.scores))
+        )
+    ).scalar_one_or_none()
+    if event is None:
+        return False
+    await db.delete(event)
+    await db.commit()
+    realtime.publish(user_id, "emotion", source="adhoc", ref_id=None)
+    return True
+
+
+async def scrub_text_for_refs(
+    db: AsyncSession, *, user_id: str, source: str, ref_ids: Optional[List[str]] = None
+) -> None:
+    """Forget the words behind a signal when its source is deleted.
+
+    Events keep a copy of the analyzed text plus quoted phrases. The caller
+    commits. ``ref_ids=None`` covers every event of that source.
+    """
+    stmt = update(EmotionEvent).where(
+        EmotionEvent.user_id == user_id, EmotionEvent.source == source
+    )
+    if ref_ids is not None:
+        stmt = stmt.where(EmotionEvent.source_ref_id.in_(ref_ids))
+    await db.execute(
+        stmt.values(text=None, signals=None).execution_options(synchronize_session=False)
+    )
 
 
 async def list_events(

@@ -1,22 +1,15 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { api } from '../lib/api'
+import AllowButton from '../components/AllowButton'
+import EmotionBars from '../components/EmotionBars'
+import { api, errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
-
-const EMOTIONS = [
-  'joy',
-  'sadness',
-  'anger',
-  'fear',
-  'surprise',
-  'disgust',
-  'neutral',
-] as const
-type Emotion = (typeof EMOTIONS)[number]
+import { dominant, EMOTION_EMOJI, type Emotion, type Scores } from '../lib/emotions'
+import { average, brightness, FACE_MODEL, loadFaceEngine, smooth, type FaceEngine, type FaceReading } from '../lib/face'
+import { mediaErrorMessage } from '../lib/media'
 
 type FacialAnalyzeResponse = {
   facial_analysis_id: string
-  emotion_event_id: string | null
   sample_count: number
   duration_seconds: number | null
   faces_detected_ratio: number | null
@@ -25,282 +18,225 @@ type FacialAnalyzeResponse = {
   confidence: number
   scores: Record<string, number>
   signals: string[]
-  model_provider: string | null
-  model_name: string | null
 }
 
 type FacialHistory = FacialAnalyzeResponse & { id: string; created_at: string }
 
-const EMOJI: Record<string, string> = {
-  joy: '😊',
-  sadness: '😢',
-  anger: '😠',
-  fear: '😨',
-  surprise: '😮',
-  disgust: '🤢',
-  neutral: '😐',
+/** Everything one check-in owns, so a late async step can tell it was stopped. */
+type Session = {
+  stopped: boolean
+  stream: MediaStream | null
+  startedAt: number
+  frames: number
+  darkFrames: number
+  readings: Scores[]
 }
 
-type FrameSignal = {
-  faceLikely: boolean
-  brightness: number
-  motion: number
-  skinRatio: number
-}
+type Live = { scores: Scores | null; face: boolean; dark: boolean }
 
-type NativeFaceDetector = { detect: (source: HTMLVideoElement) => Promise<unknown[]> }
+const FRAME_MS = 120
+const MOMENT_MS = 2000
+const MAX_MOMENTS = 15
+const MAX_SECONDS = 300
+const MIN_FACE_FRAMES = 5
+const NOTHING_YET: Live = { scores: null, face: false, dark: false }
 
-// Runs entirely in the browser — no pixels ever leave the device.
-function analyzeFrame(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-  prev: Uint8ClampedArray | null,
-): { signal: FrameSignal; data: Uint8ClampedArray } {
-  const img = ctx.getImageData(0, 0, w, h)
-  const d = img.data
-  let sumY = 0
-  let sumSkin = 0
-  let sumMotion = 0
-  let pixels = 0
-  const stride = 4 * 4 // sample every 4th pixel horizontally
-  for (let i = 0; i < d.length; i += stride) {
-    const r = d[i]
-    const g = d[i + 1]
-    const b = d[i + 2]
-    const y = 0.299 * r + 0.587 * g + 0.114 * b
-    sumY += y
-    // Rough skin-tone heuristic (RGB thresholds); tuned to reject pure grayscale.
-    if (
-      r > 60 &&
-      g > 40 &&
-      b > 20 &&
-      r > g &&
-      r > b &&
-      Math.abs(r - g) > 15 &&
-      r - b > 15
-    ) {
-      sumSkin += 1
-    }
-    if (prev) {
-      sumMotion += Math.abs(y - (prev[i] * 0.299 + prev[i + 1] * 0.587 + prev[i + 2] * 0.114))
-    }
-    pixels += 1
+function drawBox(canvas: HTMLCanvasElement | null, video: HTMLVideoElement, box: FaceReading['box'] | null) {
+  const ctx = canvas?.getContext('2d')
+  if (!canvas || !ctx) return
+  // Same pixel size as the video, so the same object-fit keeps them aligned.
+  if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
   }
-  const brightness = sumY / pixels / 255
-  const skinRatio = sumSkin / pixels
-  const motion = prev ? sumMotion / pixels / 255 : 0
-  const faceLikely = brightness > 0.15 && skinRatio > 0.03
-  return { signal: { faceLikely, brightness, motion, skinRatio }, data: d }
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  if (!box) return
+  ctx.lineWidth = Math.max(2, canvas.width / 200)
+  ctx.strokeStyle = '#91b99c'
+  ctx.beginPath()
+  ctx.roundRect(box.x, box.y, box.width, box.height, canvas.width / 50)
+  ctx.stroke()
 }
 
-function aggregate(samples: FrameSignal[]): {
-  scores: Record<Emotion, number>
-  signals: string[]
-  facesDetectedRatio: number
-} {
-  const facesDetectedRatio =
-    samples.length === 0
-      ? 0
-      : samples.filter((s) => s.faceLikely).length / samples.length
-  const avgMotion =
-    samples.reduce((a, s) => a + s.motion, 0) / Math.max(1, samples.length)
-  const avgBrightness =
-    samples.reduce((a, s) => a + s.brightness, 0) / Math.max(1, samples.length)
-  const avgSkin =
-    samples.reduce((a, s) => a + s.skinRatio, 0) / Math.max(1, samples.length)
-
-  // Coarse heuristic — this is intentionally NOT a diagnostic model.
-  // Higher engagement (motion + presence) → joy/surprise weighting.
-  // Low presence → neutral-heavy.
-  const presence = Math.min(1, facesDetectedRatio + avgSkin)
-  const engagement = Math.min(1, avgMotion * 6)
-
-  const raw: Record<Emotion, number> = {
-    joy: 0.15 + 0.35 * presence * (1 - engagement * 0.4),
-    sadness: 0.05 + 0.15 * (1 - avgBrightness),
-    anger: 0.03 + 0.12 * engagement,
-    fear: 0.03 + 0.08 * (1 - presence),
-    surprise: 0.03 + 0.35 * engagement,
-    disgust: 0.02,
-    neutral: 0.4 - 0.3 * presence,
-  }
-
-  // Nudge toward neutral when we barely saw a face.
-  if (facesDetectedRatio < 0.2) {
-    raw.neutral += 0.4
-    for (const k of EMOTIONS) if (k !== 'neutral') raw[k] *= 0.6
-  }
-
-  const total = EMOTIONS.reduce((a, k) => a + raw[k], 0)
-  const scores = Object.fromEntries(
-    EMOTIONS.map((k) => [k, +(raw[k] / total).toFixed(4)]),
-  ) as Record<Emotion, number>
-
-  const signals: string[] = []
-  if (facesDetectedRatio > 0.6) signals.push('face-visible-most-of-session')
-  else if (facesDetectedRatio > 0.2) signals.push('face-visible-intermittently')
-  else signals.push('face-rarely-detected')
-  if (engagement > 0.5) signals.push('elevated-motion')
-  else if (engagement < 0.1) signals.push('very-still')
-  if (avgBrightness < 0.2) signals.push('low-light-conditions')
-
-  return { scores, signals, facesDetectedRatio }
+function clock(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
-
-function fmt(n: number | null | undefined, digits = 2): string {
-  if (n === null || n === undefined || Number.isNaN(n)) return '—'
-  return n.toFixed(digits)
-}
-
-const SAMPLE_MS = 500
-const DEFAULT_SECONDS = 15
 
 export default function VideoPage() {
   const { user } = useAuth()
-  const [status, setStatus] = useState<'idle' | 'running' | 'analyzing'>('idle')
+  const qc = useQueryClient()
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'running' | 'saving'>('idle')
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<FacialAnalyzeResponse | null>(null)
   const [elapsed, setElapsed] = useState(0)
-  const [previewMeter, setPreviewMeter] = useState({ face: 0, motion: 0 })
-  const [history, setHistory] = useState<FacialHistory[]>([])
+  const [live, setLive] = useState<Live>(NOTHING_YET)
+  const [moments, setMoments] = useState<Emotion[]>([])
 
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const streamRef = useRef<MediaStream | null>(null)
-  const samplerRef = useRef<number | null>(null)
-  const timerRef = useRef<number | null>(null)
-  const startedAtRef = useRef<number>(0)
-  const samplesRef = useRef<FrameSignal[]>([])
-  const prevPixelsRef = useRef<Uint8ClampedArray | null>(null)
-  const detectorRef = useRef<NativeFaceDetector | null>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const overlayRef = useRef<HTMLCanvasElement>(null)
+  const sessionRef = useRef<Session | null>(null)
 
   const consent = user?.preferences.camera_consent === true
 
-  const stopEverything = useCallback(() => {
-    if (samplerRef.current !== null) {
-      window.clearInterval(samplerRef.current)
-      samplerRef.current = null
-    }
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-    streamRef.current?.getTracks().forEach((t) => t.stop())
-    streamRef.current = null
-    prevPixelsRef.current = null
+  const history = useQuery({
+    queryKey: ['emotion', 'face', 'history'],
+    enabled: consent,
+    queryFn: async () => (await api.get<FacialHistory[]>('/emotion/face?limit=8')).data,
+  })
+
+  const release = useCallback(() => {
+    const session = sessionRef.current
+    sessionRef.current = null
+    if (!session) return null
+    session.stopped = true
+    session.stream?.getTracks().forEach((t) => t.stop())
     if (videoRef.current) videoRef.current.srcObject = null
+    return session
   }, [])
 
+  // Turning consent off elsewhere must stop the camera here too.
   useEffect(() => {
-    return () => stopEverything()
-  }, [stopEverything])
+    if (!consent) release()
+    return () => void release()
+  }, [consent, release])
 
-  useEffect(() => {
-    if (consent) void api.get<FacialHistory[]>('/emotion/face?limit=8').then((r) => setHistory(r.data)).catch(() => {})
-  }, [consent, result])
+  function endWith(message: string | null) {
+    release()
+    setPhase('idle')
+    setLive(NOTHING_YET)
+    setMoments([])
+    setError(message)
+  }
 
   async function start() {
+    const session: Session = { stopped: false, stream: null, startedAt: 0, frames: 0, darkFrames: 0, readings: [] }
+    sessionRef.current = session
     setError(null)
     setResult(null)
-    samplesRef.current = []
-    prevPixelsRef.current = null
+    setMoments([])
+    setLive(NOTHING_YET)
+    setElapsed(0)
+    setPhase('loading')
+
+    // Load the model while the person answers the camera prompt.
+    const loading = loadFaceEngine()
+    loading.catch(() => {})
+
     try {
-      const Detector = (window as unknown as { FaceDetector?: new (options?: { fastMode?: boolean; maxDetectedFaces?: number }) => NativeFaceDetector }).FaceDetector
-      detectorRef.current = Detector ? new Detector({ fastMode: true, maxDetectedFaces: 1 }) : null
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 320 }, height: { ideal: 240 } },
+      session.stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
         audio: false,
       })
-      streamRef.current = stream
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream
-        await videoRef.current.play()
-      }
-
-      startedAtRef.current = Date.now()
-      setElapsed(0)
-      setStatus('running')
-
-      timerRef.current = window.setInterval(() => {
-        const secs = Math.floor((Date.now() - startedAtRef.current) / 1000)
-        setElapsed(secs)
-      }, 250)
-
-      samplerRef.current = window.setInterval(async () => {
-        const video = videoRef.current
-        const canvas = canvasRef.current
-        if (!video || !canvas) return
-        const w = 160
-        const h = 120
-        canvas.width = w
-        canvas.height = h
-        const ctx = canvas.getContext('2d', { willReadFrequently: true })
-        if (!ctx) return
-        try {
-          ctx.drawImage(video, 0, 0, w, h)
-        } catch {
-          return
-        }
-        const { signal, data } = analyzeFrame(ctx, w, h, prevPixelsRef.current)
-        if (detectorRef.current) {
-          try {
-            signal.faceLikely = (await detectorRef.current.detect(video)).length > 0
-          } catch {
-            detectorRef.current = null
-          }
-        }
-        prevPixelsRef.current = data
-        samplesRef.current.push(signal)
-        setPreviewMeter({
-          face: signal.faceLikely ? 1 : signal.skinRatio * 4,
-          motion: Math.min(1, signal.motion * 6),
-        })
-      }, SAMPLE_MS)
     } catch (e) {
-      setError(
-        e instanceof Error
-          ? `Camera unavailable: ${e.message}`
-          : 'Camera unavailable',
-      )
-      setStatus('idle')
+      if (!session.stopped) endWith(mediaErrorMessage(e, 'camera'))
+      return
+    }
+    const video = videoRef.current
+    if (session.stopped || !video) {
+      // They left while the prompt was open: do not leave the camera on.
+      session.stream.getTracks().forEach((t) => t.stop())
+      return
+    }
+    session.stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+      if (!session.stopped) endWith('The camera stopped. Nothing was saved.')
+    })
+
+    try {
+      video.srcObject = session.stream
+      await video.play()
+      const engine = await loading
+      if (session.stopped) return
+      session.startedAt = performance.now()
+      setPhase('running')
+      void watch(session, engine, video)
+    } catch {
+      if (!session.stopped) endWith('Face reading could not be loaded. Check your connection and try again.')
     }
   }
 
-  async function stopAndSubmit() {
-    if (status !== 'running') return
-    const durationSec = (Date.now() - startedAtRef.current) / 1000
-    const samples = samplesRef.current.slice()
-    setStatus('analyzing')
-    stopEverything()
+  async function watch(session: Session, engine: FaceEngine, video: HTMLVideoElement) {
+    const thumb = document.createElement('canvas')
+    thumb.width = 32
+    thumb.height = 24
+    const thumbCtx = thumb.getContext('2d', { willReadFrequently: true })
+    let shown: Scores | null = null
+    let last = performance.now()
+    let nextMoment = MOMENT_MS / 2
 
-    if (samples.length === 0) {
-      setError('No samples captured.')
-      setStatus('idle')
+    while (!session.stopped) {
+      const began = performance.now()
+      let reading: FaceReading | null
+      try {
+        reading = await engine.read(video)
+      } catch {
+        if (!session.stopped) endWith('Face reading stopped unexpectedly. Nothing was saved.')
+        return
+      }
+      if (session.stopped) return
+
+      const now = performance.now()
+      const dark = thumbCtx ? brightness(thumbCtx, video) < 0.2 : false
+      session.frames += 1
+      if (dark) session.darkFrames += 1
+      if (reading) {
+        session.readings.push(reading.scores)
+        shown = smooth(shown, reading.scores, now - last)
+      } else {
+        shown = null
+      }
+      last = now
+      drawBox(overlayRef.current, video, reading?.box ?? null)
+      setLive({ scores: shown, face: !!reading, dark })
+
+      const ms = now - session.startedAt
+      setElapsed(Math.floor(ms / 1000))
+      if (ms >= nextMoment) {
+        nextMoment = ms + MOMENT_MS
+        if (shown) {
+          const moment = dominant(shown)
+          setMoments((all) => [...all, moment].slice(-MAX_MOMENTS))
+        }
+      }
+      if (ms >= MAX_SECONDS * 1000) {
+        void finish()
+        return
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, Math.max(0, FRAME_MS - (now - began))))
+    }
+  }
+
+  async function finish() {
+    const session = release()
+    if (!session) return
+    setLive(NOTHING_YET)
+    if (session.readings.length < MIN_FACE_FRAMES) {
+      endWith('We could not see a face clearly enough, so nothing was saved. Try facing the camera in brighter light.')
       return
     }
-
-    const agg = aggregate(samples)
-    const body = {
-      source: 'adhoc',
-      sample_count: samples.length,
-      duration_seconds: +durationSec.toFixed(2),
-      faces_detected_ratio: +agg.facesDetectedRatio.toFixed(3),
-      scores: agg.scores,
-      signals: agg.signals,
-      model_provider: detectorRef.current ? 'browser-face-detector' : 'browser-heuristic',
-      model_name: detectorRef.current ? 'native-presence-plus-signals-v1' : 'browser-v1',
-    }
+    setPhase('saving')
+    const seen = session.readings.length / session.frames
+    const signals = [
+      seen > 0.8 ? 'Face visible for most of the check-in' : 'Face visible for part of the check-in',
+      ...(session.darkFrames / session.frames > 0.5 ? ['Low light, so this reading is less reliable'] : []),
+    ]
     try {
-      const r = await api.post<FacialAnalyzeResponse>('/emotion/video', body)
+      const r = await api.post<FacialAnalyzeResponse>('/emotion/video', {
+        source: 'adhoc',
+        sample_count: session.frames,
+        duration_seconds: +((performance.now() - session.startedAt) / 1000).toFixed(2),
+        faces_detected_ratio: +seen.toFixed(3),
+        scores: average(session.readings),
+        signals,
+        model_provider: FACE_MODEL.provider,
+        model_name: FACE_MODEL.name,
+      })
       setResult(r.data)
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } }; message?: string }
-      setError(
-        err.response?.data?.detail || err.message || 'Failed to submit signals.',
-      )
+      void qc.invalidateQueries({ queryKey: ['emotion'] })
+      void qc.invalidateQueries({ queryKey: ['dashboard'] })
+    } catch (e) {
+      setError(errorMessage(e, 'Your check-in could not be saved.'))
     } finally {
-      setStatus('idle')
+      setPhase('idle')
     }
   }
 
@@ -310,99 +246,111 @@ export default function VideoPage() {
         <h1 className="text-2xl font-semibold mb-3">A check-in on your terms</h1>
         <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-5 text-sm">
           <p className="mb-3">
-            Facial analysis is opt-in. Enable <strong>camera consent</strong>{' '}
-            in your profile to use this check-in. All inference happens
-            on-device — <strong>no video or images are ever uploaded.</strong>{' '}
-            Only aggregated signals (like face presence, motion, and a coarse
-            expression distribution) are sent to the server.
+            The face check-in is off until you turn on <strong>camera consent</strong>.
+            Your expression is read on this device, live.{' '}
+            <strong>No video or images are ever uploaded</strong>, only the averaged
+            result when you choose to save it.
           </p>
-          <Link
-            to="/profile"
-            className="inline-block rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700"
-          >
-            Manage consent in Profile
-          </Link>
+          <AllowButton kind="camera" />
         </div>
       </div>
     )
   }
 
-  const emoji = result?.dominant_emotion
-    ? EMOJI[result.dominant_emotion] ?? '💬'
-    : null
+  const running = phase === 'running'
+  const current = live.scores ? dominant(live.scores) : null
+  const hint = !running
+    ? null
+    : live.dark
+      ? 'It is quite dark. More light will help.'
+      : !live.face
+        ? 'No face in view. Move so your face is in the frame.'
+        : null
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
       <h1 className="text-2xl font-semibold mb-2">A quiet face check-in</h1>
       <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
-        Look at the camera for ~{DEFAULT_SECONDS}s. We derive tentative signals
-        on-device — <strong>your video never leaves this browser</strong>.
-        These are gentle signals, not a diagnosis.
+        See your expression read live, for as long as you like.{' '}
+        <strong>Your video never leaves this browser.</strong> An expression is not
+        the same as a feeling, so treat this as a prompt to notice, not a verdict.
       </p>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-black aspect-video flex items-center justify-center">
-          <video
-            ref={videoRef}
-            playsInline
-            muted
-            className={`w-full h-full object-cover ${status === 'running' ? '' : 'opacity-40'}`}
-          />
-          <canvas ref={canvasRef} className="hidden" />
+        <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-black aspect-video">
+          {/* Mirrored, as people expect to see themselves. */}
+          <div className="absolute inset-0 -scale-x-100">
+            <video ref={videoRef} playsInline muted aria-label="Your camera" className="absolute inset-0 h-full w-full object-cover" />
+            {running && <canvas ref={overlayRef} aria-hidden="true" className="absolute inset-0 h-full w-full object-cover" />}
+          </div>
+          {!running && (
+            <p className="absolute inset-0 grid place-content-center px-6 text-center text-sm text-white/80">
+              {phase === 'loading'
+                ? 'Getting ready. Allow the camera if your browser asks…'
+                : phase === 'saving'
+                  ? 'Saving…'
+                  : 'The camera is off.'}
+            </p>
+          )}
+          {running && (
+            <span className="absolute left-3 top-3 rounded-full bg-black/60 px-2.5 py-1 text-xs tabular-nums text-white">
+              Live · {clock(elapsed)}
+            </span>
+          )}
         </div>
+
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col gap-4">
-          <div>
-            <div className="text-xs uppercase text-slate-500 mb-1">
-              Face presence
-            </div>
-            <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-              <div
-                className="h-full bg-indigo-500 transition-[width] duration-150"
-                style={{ width: `${Math.min(100, Math.round(previewMeter.face * 100))}%` }}
-              />
+          <div className="flex items-center gap-3">
+            <span className="text-4xl" aria-hidden="true">{current ? EMOTION_EMOJI[current] : '·'}</span>
+            <div>
+              <div className="text-xs text-slate-500">Your expression right now</div>
+              <div className="font-semibold capitalize">{current ?? (running ? 'Looking…' : 'Not started')}</div>
             </div>
           </div>
-          <div>
-            <div className="text-xs uppercase text-slate-500 mb-1">
-              Motion
-            </div>
-            <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-              <div
-                className="h-full bg-rose-500 transition-[width] duration-150"
-                style={{ width: `${Math.min(100, Math.round(previewMeter.motion * 100))}%` }}
-              />
-            </div>
-          </div>
-          <div className="text-sm text-slate-500">
-            {status === 'running'
-              ? `Recording… ${elapsed}s`
-              : status === 'analyzing'
-                ? 'Submitting signals…'
-                : 'Ready'}
-          </div>
-          <div className="mt-auto flex gap-2">
-            {status === 'idle' && (
+          <EmotionBars scores={live.scores ?? {}} live />
+          <p role="status" className="min-h-5 text-sm text-slate-600 dark:text-slate-300">{hint}</p>
+          <div className="mt-auto flex flex-wrap gap-2">
+            {running ? (
+              <>
+                <button
+                  onClick={() => void finish()}
+                  className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700"
+                >
+                  Finish &amp; save
+                </button>
+                <button
+                  onClick={() => endWith(null)}
+                  className="rounded-md border border-slate-300 dark:border-slate-700 px-4 py-2 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Stop without saving
+                </button>
+              </>
+            ) : (
               <button
-                onClick={start}
-                className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700"
+                onClick={() => void start()}
+                disabled={phase !== 'idle'}
+                className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700 disabled:opacity-50"
               >
-                Start
-              </button>
-            )}
-            {status === 'running' && (
-              <button
-                onClick={stopAndSubmit}
-                className="rounded-md bg-slate-700 text-white px-4 py-2 hover:bg-slate-800"
-              >
-                Stop & analyze
+                {phase === 'loading' ? 'Starting…' : phase === 'saving' ? 'Saving…' : 'Start camera'}
               </button>
             )}
           </div>
         </div>
       </div>
 
+      {moments.length > 0 && (
+        <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs text-slate-500 mb-2">The last {MAX_MOMENTS * MOMENT_MS / 1000} seconds, oldest first</div>
+          <ol className="flex flex-wrap gap-1.5 text-xl">
+            {moments.map((m, i) => (
+              <li key={i} title={m}><span role="img" aria-label={m}>{EMOTION_EMOJI[m]}</span></li>
+            ))}
+          </ol>
+        </div>
+      )}
+
       {error && (
-        <div className="mt-4 rounded-md border border-rose-300 bg-rose-50 dark:bg-rose-950/30 dark:border-rose-800 p-3 text-sm text-rose-800 dark:text-rose-200">
+        <div role="alert" className="mt-4 rounded-md border border-rose-300 bg-rose-50 dark:bg-rose-950/30 dark:border-rose-800 p-3 text-sm text-rose-800 dark:text-rose-200">
           {error}
         </div>
       )}
@@ -410,79 +358,42 @@ export default function VideoPage() {
       {result && (
         <div className="mt-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
           <div className="flex items-center gap-3">
-            <div className="text-4xl">{emoji}</div>
+            <div className="text-4xl" aria-hidden="true">{EMOTION_EMOJI[result.dominant_emotion] ?? '💬'}</div>
             <div>
-              <div className="font-semibold capitalize">
-                {result.dominant_emotion}{' '}
-                <span className="text-sm text-slate-500 font-normal">
-                  · {result.sentiment}
-                </span>
-              </div>
+              <div className="font-semibold">Saved. Mostly <span className="lowercase">{result.dominant_emotion}</span></div>
               <div className="text-xs text-slate-500">
-                confidence {fmt(result.confidence, 2)} · {result.sample_count}{' '}
-                samples · face seen{' '}
-                {fmt((result.faces_detected_ratio ?? 0) * 100, 0)}% of the time
+                Averaged over {clock(Math.round(result.duration_seconds ?? 0))}, face in view{' '}
+                {Math.round((result.faces_detected_ratio ?? 0) * 100)}% of the time
               </div>
             </div>
           </div>
-
-          <div>
-            <div className="text-xs uppercase text-slate-500 mb-2">
-              Distribution
-            </div>
-            <div className="space-y-1">
-              {EMOTIONS.map((k) => {
-                const v = result.scores[k] ?? 0
-                return (
-                  <div key={k} className="flex items-center gap-2 text-sm">
-                    <div className="w-20 capitalize text-slate-500">{k}</div>
-                    <div className="flex-1 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full bg-indigo-500"
-                        style={{ width: `${Math.round(v * 100)}%` }}
-                      />
-                    </div>
-                    <div className="w-12 text-right text-xs text-slate-500">
-                      {(v * 100).toFixed(0)}%
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-
+          <EmotionBars scores={result.scores} />
           {result.signals.length > 0 && (
-            <div>
-              <div className="text-xs uppercase text-slate-500 mb-1">
-                Signals
-              </div>
-              <ul className="list-disc pl-5 text-sm space-y-1">
-                {result.signals.map((s, i) => (
-                  <li key={i}>{s}</li>
-                ))}
-              </ul>
-            </div>
+            <ul className="list-disc pl-5 text-sm space-y-1">
+              {result.signals.map((s) => <li key={s}>{s}</li>)}
+            </ul>
           )}
-
-          <div className="text-xs text-slate-500">
-            Model:{' '}
-            <span className="font-mono">
-              {result.model_provider}
-              {result.model_name ? `/${result.model_name}` : ''}
-            </span>{' '}
-            · duration {fmt(result.duration_seconds, 1)}s
-          </div>
-          <div className="text-xs italic text-slate-500">
-            These are approximate, tentative signals — not a diagnosis.
-          </div>
+          <p className="text-xs text-slate-500">This describes your expression, and is not a diagnosis.</p>
         </div>
       )}
+
       <section className="mt-8">
         <h2 className="font-semibold">Recent face check-ins</h2>
-        <p className="mt-1 text-sm text-slate-500">Only aggregated signals are kept—never photos or video.</p>
+        <p className="mt-1 text-sm text-slate-500">Only averaged results are kept, never photos or video.</p>
         <div className="mt-3 grid gap-2 sm:grid-cols-2">
-          {history.length === 0 && <p className="text-sm italic text-slate-500">No earlier face check-ins.</p>}
-          {history.map((item) => <article key={item.id} className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900"><div className="flex items-center gap-2"><span className="text-2xl" aria-hidden>{EMOJI[item.dominant_emotion] ?? '😐'}</span><strong className="capitalize">{item.dominant_emotion}</strong></div><small className="mt-1 block text-slate-500">{new Date(item.created_at).toLocaleString()} · face present {fmt((item.faces_detected_ratio ?? 0) * 100, 0)}%</small></article>)}
+          {history.isError && <p className="text-sm text-red-600">Your earlier check-ins could not be loaded.</p>}
+          {history.data?.length === 0 && <p className="text-sm italic text-slate-500">No earlier face check-ins.</p>}
+          {history.data?.map((item) => (
+            <article key={item.id} className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center gap-2">
+                <span className="text-2xl" aria-hidden="true">{EMOTION_EMOJI[item.dominant_emotion] ?? '😐'}</span>
+                <strong className="capitalize">{item.dominant_emotion}</strong>
+              </div>
+              <small className="mt-1 block text-slate-500">
+                {new Date(item.created_at).toLocaleString()} · face in view {Math.round((item.faces_detected_ratio ?? 0) * 100)}%
+              </small>
+            </article>
+          ))}
         </div>
       </section>
     </div>

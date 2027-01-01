@@ -1,6 +1,7 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
-import { api } from '../lib/api'
+import { api, errorMessage } from '../lib/api'
+import { EMOTION_EMOJI } from '../lib/emotions'
 
 type Summary = {
   window_days: number
@@ -23,7 +24,6 @@ type Summary = {
   average_exercise_rating: number | null
   current_streak_days: number
   longest_streak_days: number
-  latest_risk_level: string | null
   generated_at: string
 }
 
@@ -71,16 +71,6 @@ const EMOTION_COLORS: Record<string, string> = {
   neutral: 'bg-slate-400',
 }
 
-const EMOTION_EMOJI: Record<string, string> = {
-  joy: '😊',
-  sadness: '😔',
-  anger: '😠',
-  fear: '😨',
-  surprise: '😮',
-  disgust: '🤢',
-  neutral: '😐',
-}
-
 function StatCard({
   label,
   value,
@@ -94,7 +84,7 @@ function StatCard({
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
       <div className="text-xs uppercase text-slate-500">{label}</div>
       <div className="text-2xl font-semibold mt-1">{value}</div>
-      {hint && <div className="text-[11px] text-slate-500 mt-1">{hint}</div>}
+      {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
     </div>
   )
 }
@@ -108,10 +98,12 @@ function MoodSparkline({ points }: { points: TrendPoint[] }) {
   // Map [-1, 1] → [h - pad, pad], nulls skipped.
   const path: string[] = []
   const zeroY = h / 2
+  let last: { x: number; y: number } | null = null
   vals.forEach((v, i) => {
     if (v == null) return
     const x = pad + (i / Math.max(points.length - 1, 1)) * (w - pad * 2)
     const y = pad + (1 - (v + 1) / 2) * (h - pad * 2)
+    last = { x, y }
     path.push(`${path.length === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
   })
   return (
@@ -133,6 +125,8 @@ function MoodSparkline({ points }: { points: TrendPoint[] }) {
           strokeWidth={2}
         />
       )}
+      {/* A line needs two days; the dot makes the first one visible too. */}
+      {last && <circle cx={(last as { x: number }).x} cy={(last as { y: number }).y} r={4} fill="currentColor" />}
     </svg>
   )
 }
@@ -195,7 +189,7 @@ function SentimentBar({ summary }: { summary: Summary }) {
           style={{ width: `${summary.sentiment_negative_pct}%` }}
         />
       </div>
-      <div className="flex justify-between text-[11px] mt-1 text-slate-500">
+      <div className="flex justify-between text-xs mt-1 text-slate-500">
         <span>positive {summary.sentiment_positive_pct}%</span>
         <span>neutral {summary.sentiment_neutral_pct}%</span>
         <span>negative {summary.sentiment_negative_pct}%</span>
@@ -204,32 +198,13 @@ function SentimentBar({ summary }: { summary: Summary }) {
   )
 }
 
-function RiskBadge({ level }: { level: string | null }) {
-  if (!level) return null
-  const color =
-    level === 'high'
-      ? 'bg-rose-600 text-white'
-      : level === 'medium'
-        ? 'bg-amber-500 text-white'
-        : level === 'low'
-          ? 'bg-yellow-200 text-yellow-900'
-          : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-100'
-  return (
-    <span
-      className={`inline-flex items-center gap-1 text-[11px] uppercase rounded-full px-2 py-0.5 ${color}`}
-      title="Most recent safety signal from your conversations"
-    >
-      Latest risk · {level}
-    </span>
-  )
-}
-
 export default function DashboardPage() {
   const [windowDays, setWindowDays] = useState(7)
   const [moodNote, setMoodNote] = useState('')
-  const [checkedMood, setCheckedMood] = useState<string | null>(null)
+  const [saved, setSaved] = useState<{ id: string; mood: string; noted: boolean } | null>(null)
   const dashboardQuery = useQuery({
     queryKey: ['dashboard', windowDays],
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const trendWindow = Math.max(windowDays, 14)
       const [s, e, t, i] = await Promise.all([
@@ -248,27 +223,33 @@ export default function DashboardPage() {
   const trends = dashboardQuery.data?.trends ?? null
   const insights = dashboardQuery.data?.insights ?? null
   const loading = dashboardQuery.isPending
-  const queryError = dashboardQuery.error as
-    | { response?: { data?: { detail?: string } }; message?: string }
-    | null
-  const error = queryError
-    ? queryError.response?.data?.detail || queryError.message || 'Failed to load'
-    : null
+  const error = dashboardQuery.error ? errorMessage(dashboardQuery.error, 'Failed to load') : null
 
   const checkIn = useMutation({
-    mutationFn: async (mood: string) => {
-      const text = moodNote.trim()
-        ? `I feel ${mood} today. ${moodNote.trim()}`
-        : `I feel ${mood} today.`
-      await api.post('/emotion/text', { text, source: 'adhoc' })
-      return mood
+    mutationFn: async ({ mood, note }: { mood: string; note?: string }) => {
+      const text = `I feel ${mood} today.${note ? ` ${note}` : ''}`
+      const id = (await api.post<{ event_id: string }>('/emotion/text', { text, source: 'adhoc' })).data.event_id
+      // A note replaces the bare tap, so one feeling is not counted twice.
+      if (note && saved) await api.delete(`/emotion/events/${saved.id}`).catch(() => undefined)
+      return { id, mood, noted: !!note }
     },
-    onSuccess: async (mood) => {
-      setCheckedMood(mood)
+    onSuccess: (entry) => {
+      setSaved(entry)
       setMoodNote('')
-      await dashboardQuery.refetch()
+      void dashboardQuery.refetch()
     },
   })
+  const undo = useMutation({
+    mutationFn: (id: string) => api.delete(`/emotion/events/${id}`),
+    onSuccess: () => {
+      setSaved(null)
+      setMoodNote('')
+      void dashboardQuery.refetch()
+    },
+  })
+  const busy = checkIn.isPending || undo.isPending
+  // The tapped feeling lights up at once, before the server has answered.
+  const chosen = checkIn.isPending ? checkIn.variables.mood : saved?.mood
 
   const momentumLabel = useMemo(() => {
     if (!trends) return null
@@ -282,67 +263,55 @@ export default function DashboardPage() {
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
-      <div className="flex items-baseline justify-between mb-4">
-        <div>
-          <h1 className="text-2xl font-semibold">A gentle place to begin</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Notice what feels useful today. There is nothing you need to complete.
-          </p>
-        </div>
-        <div>
-          <label className="text-xs uppercase text-slate-500 mr-2">
-            Window
-          </label>
-          <select
-            className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-sm"
-            value={windowDays}
-            onChange={(e) => setWindowDays(parseInt(e.target.value, 10))}
-          >
-            <option value={7}>7 days</option>
-            <option value={14}>14 days</option>
-            <option value={30}>30 days</option>
-            <option value={90}>90 days</option>
-          </select>
-        </div>
-      </div>
+      <h1 className="text-2xl font-semibold mb-4">A gentle place to begin</h1>
 
       <section className="mb-6 rounded-2xl border border-emerald-900/10 bg-emerald-50/70 p-4 dark:border-emerald-200/10 dark:bg-emerald-950/20" aria-labelledby="quick-check-in-title">
-        <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-          <div className="min-w-0 flex-1">
-            <h2 id="quick-check-in-title" className="font-semibold">How are you arriving right now?</h2>
-            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">One tap is enough. Add a note only if it feels helpful.</p>
-            <input
-              value={moodNote}
-              onChange={(event) => setMoodNote(event.target.value)}
-              maxLength={240}
-              placeholder="A few words, if you want…"
-              className="mt-3 w-full rounded-xl border border-slate-300 bg-white/80 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
-              aria-label="Optional mood note"
-            />
-          </div>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Choose today's feeling">
-            {[
-              ['heavy', '😔'],
-              ['tender', '🥹'],
-              ['steady', '😌'],
-              ['hopeful', '🌤️'],
-              ['light', '😊'],
-            ].map(([label, emoji]) => (
-              <button
-                key={label}
-                type="button"
-                disabled={checkIn.isPending}
-                onClick={() => checkIn.mutate(label)}
-                className="rounded-full border border-emerald-900/15 bg-white px-3 py-2 text-sm capitalize transition hover:-translate-y-0.5 hover:shadow-sm disabled:opacity-50 dark:bg-slate-900"
-                aria-pressed={checkedMood === label}
-              >
-                <span aria-hidden="true">{emoji}</span> {label}
-              </button>
-            ))}
-          </div>
+        <h2 id="quick-check-in-title" className="text-xl font-semibold">How are you right now?</h2>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">One tap is enough.</p>
+        <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Choose today's feeling">
+          {[
+            ['heavy', '😔'],
+            ['tender', '🥹'],
+            ['steady', '😌'],
+            ['hopeful', '🌤️'],
+            ['light', '😊'],
+          ].map(([label, emoji]) => (
+            <button
+              key={label}
+              type="button"
+              disabled={busy}
+              onClick={() => { undo.reset(); checkIn.mutate({ mood: label }) }}
+              className={`rounded-full border px-4 py-2 capitalize transition hover:-translate-y-0.5 hover:shadow-sm disabled:opacity-60 ${chosen === label ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-emerald-900/15 bg-white dark:bg-slate-900'}`}
+              aria-pressed={chosen === label}
+            >
+              <span aria-hidden="true">{emoji}</span> {label}
+            </button>
+          ))}
         </div>
-        {checkedMood && !checkIn.isPending && <p className="mt-3 text-xs text-emerald-800 dark:text-emerald-300">Noted gently. You do not need to do anything else.</p>}
-        {checkIn.isError && <p className="mt-3 text-xs text-rose-700">That check-in did not save. Please try once more.</p>}
+        {saved && !checkIn.isPending && (
+          <>
+            <p role="status" className="mt-4 flex flex-wrap items-center gap-x-3">
+              <span>✓ Saved: feeling {saved.mood}{saved.noted ? ', with your note' : ''}.</span>
+              <button type="button" disabled={busy} onClick={() => undo.mutate(saved.id)} className="font-semibold underline">Undo</button>
+            </p>
+            {!saved.noted && (
+              <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); checkIn.mutate({ mood: saved.mood, note: moodNote.trim() }) }}>
+                <input
+                  value={moodNote}
+                  onChange={(event) => setMoodNote(event.target.value)}
+                  maxLength={240}
+                  placeholder="Add a few words, if you want…"
+                  className="min-w-0 flex-1 basis-48 rounded-xl border border-slate-300 bg-white/80 px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
+                  aria-label="Optional mood note"
+                />
+                <button type="submit" disabled={busy || !moodNote.trim()} className="button button--ghost disabled:opacity-50">Add note</button>
+              </form>
+            )}
+          </>
+        )}
+        {checkIn.isPending && <p role="status" className="mt-4">Saving…</p>}
+        {checkIn.isError && <p role="alert" className="mt-3 text-sm text-rose-700">That did not save. Please try once more.</p>}
+        {undo.isError && <p role="alert" className="mt-3 text-sm text-rose-700">That could not be undone. Please try once more.</p>}
       </section>
 
       {error && (
@@ -356,164 +325,170 @@ export default function DashboardPage() {
 
       {summary && (
         <>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-            <StatCard
-              label="Chat messages"
-              value={summary.total_chat_messages}
-              hint={`${summary.total_conversations} conversation(s)`}
-            />
-            <StatCard
-              label="Journal entries"
-              value={summary.total_journal_entries}
-              hint={
-                summary.average_journal_mood != null
-                  ? `avg self-mood ${summary.average_journal_mood.toFixed(1)}/5`
-                  : undefined
-              }
-            />
-            <StatCard
-              label="Wellness sessions"
-              value={summary.total_wellness_sessions}
-              hint={
-                summary.average_exercise_rating != null
-                  ? `avg rating ${summary.average_exercise_rating.toFixed(1)}/5`
-                  : undefined
-              }
-            />
-            <StatCard
-              label="Current streak"
-              value={`${summary.current_streak_days}d`}
-              hint={`longest ${summary.longest_streak_days}d`}
-            />
-            <StatCard
-              label="Voice analyses"
-              value={summary.total_voice_analyses}
-            />
-            <StatCard
-              label="Facial analyses"
-              value={summary.total_facial_analyses}
-            />
-            <StatCard
-              label="Active reminders"
-              value={summary.active_reminders}
-              hint={
-                summary.unread_notifications > 0
-                  ? `${summary.unread_notifications} unread`
-                  : undefined
-              }
-            />
-            <StatCard label="Active goals" value={summary.active_goals} />
-          </div>
+          <section className="mb-6 flex items-center gap-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5" aria-labelledby="insight-title">
+            {summary.dominant_emotion && <span className="text-4xl" aria-hidden="true">{EMOTION_EMOJI[summary.dominant_emotion] ?? '•'}</span>}
+            <div>
+              <h2 id="insight-title" className="text-lg font-semibold">
+                {summary.dominant_emotion ? `Mostly ${summary.dominant_emotion} lately` : 'Your patterns will appear here'}
+              </h2>
+              <p className="mt-1 text-slate-600 dark:text-slate-400">
+                {summary.dominant_emotion
+                  ? `The feeling that came up most in what you shared over the last ${windowDays} days.`
+                  : 'Tap how you feel above. That is enough to begin.'}
+              </p>
+            </div>
+          </section>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-semibold uppercase text-slate-500">
-                  Dominant signal
+          <details>
+            <summary className="w-fit cursor-pointer rounded-md py-2 font-semibold text-indigo-600">See more about your days</summary>
+            <div className="my-4">
+              <label htmlFor="dashboard-window" className="text-xs uppercase text-slate-500 mr-2">
+                Show the last
+              </label>
+              <select
+                id="dashboard-window"
+                className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-sm"
+                value={windowDays}
+                onChange={(e) => setWindowDays(parseInt(e.target.value, 10))}
+              >
+                <option value={7}>7 days</option>
+                <option value={14}>14 days</option>
+                <option value={30}>30 days</option>
+                <option value={90}>90 days</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+              <StatCard
+                label="Chat messages"
+                value={summary.total_chat_messages}
+                hint={`${summary.total_conversations} conversation(s)`}
+              />
+              <StatCard
+                label="Journal entries"
+                value={summary.total_journal_entries}
+                hint={
+                  summary.average_journal_mood != null
+                    ? `avg self-mood ${summary.average_journal_mood.toFixed(1)}/5`
+                    : undefined
+                }
+              />
+              <StatCard
+                label="Wellness sessions"
+                value={summary.total_wellness_sessions}
+                hint={
+                  summary.average_exercise_rating != null
+                    ? `avg rating ${summary.average_exercise_rating.toFixed(1)}/5`
+                    : undefined
+                }
+              />
+              <StatCard
+                label="Current streak"
+                value={`${summary.current_streak_days}d`}
+                hint={`longest ${summary.longest_streak_days}d`}
+              />
+              <StatCard
+                label="Voice analyses"
+                value={summary.total_voice_analyses}
+              />
+              <StatCard
+                label="Facial analyses"
+                value={summary.total_facial_analyses}
+              />
+              <StatCard
+                label="Active reminders"
+                value={summary.active_reminders}
+                hint={
+                  summary.unread_notifications > 0
+                    ? `${summary.unread_notifications} unread`
+                    : undefined
+                }
+              />
+              <StatCard label="Active goals" value={summary.active_goals} />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+                  Sentiment mix
                 </h2>
-                <RiskBadge level={summary.latest_risk_level} />
+                <SentimentBar summary={summary} />
               </div>
-              {summary.dominant_emotion ? (
-                <div>
-                  <div className="text-4xl">
-                    {EMOTION_EMOJI[summary.dominant_emotion] ?? '•'}
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+                  Mood trend
+                </h2>
+                {trends && trends.points.length > 0 ? (
+                  <>
+                    <MoodSparkline points={trends.points} />
+                    <div className="text-xs text-slate-500 mt-2 flex justify-between">
+                      <span>
+                        rolling 7d:{' '}
+                        {trends.rolling_mood_7d != null
+                          ? trends.rolling_mood_7d.toFixed(2)
+                          : '—'}
+                      </span>
+                      <span>{momentumLabel}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-sm text-slate-500 italic">
+                    No trend data yet.
                   </div>
-                  <div className="mt-2 text-lg font-medium">
-                    {summary.dominant_emotion}
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    {summary.dominant_emotion_percent}% of {summary.total_emotion_events}{' '}
-                    events
-                  </div>
-                </div>
-              ) : (
-                <div className="text-sm text-slate-500 italic">
-                  No signals yet. Try a chat check-in or short journal entry.
-                </div>
-              )}
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+                  Signal distribution
+                </h2>
+                {emotions && <EmotionDistribution counts={emotions.by_emotion} />}
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
+                  Where signals came from
+                </h2>
+                {emotions && (
+                  <ul className="text-sm space-y-1">
+                    {Object.entries(emotions.by_source)
+                      .sort((a, b) => b[1] - a[1])
+                      .map(([src, n]) => (
+                        <li
+                          key={src}
+                          className="flex items-center justify-between"
+                        >
+                          <span className="capitalize">{src}</span>
+                          <span className="text-slate-500">{n}</span>
+                        </li>
+                      ))}
+                    {Object.keys(emotions.by_source).length === 0 && (
+                      <li className="text-slate-500 italic">No sources yet.</li>
+                    )}
+                  </ul>
+                )}
+              </div>
             </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
               <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-                Sentiment mix
+                Insights
               </h2>
-              <SentimentBar summary={summary} />
-            </div>
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-                Mood trend
-              </h2>
-              {trends && trends.points.length > 0 ? (
-                <>
-                  <MoodSparkline points={trends.points} />
-                  <div className="text-xs text-slate-500 mt-2 flex justify-between">
-                    <span>
-                      rolling 7d:{' '}
-                      {trends.rolling_mood_7d != null
-                        ? trends.rolling_mood_7d.toFixed(2)
-                        : '—'}
-                    </span>
-                    <span>{momentumLabel}</span>
-                  </div>
-                </>
-              ) : (
-                <div className="text-sm text-slate-500 italic">
-                  No trend data yet.
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-                Signal distribution
-              </h2>
-              {emotions && <EmotionDistribution counts={emotions.by_emotion} />}
-            </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-                Where signals came from
-              </h2>
-              {emotions && (
-                <ul className="text-sm space-y-1">
-                  {Object.entries(emotions.by_source)
-                    .sort((a, b) => b[1] - a[1])
-                    .map(([src, n]) => (
-                      <li
-                        key={src}
-                        className="flex items-center justify-between"
-                      >
-                        <span className="capitalize">{src}</span>
-                        <span className="text-slate-500">{n}</span>
-                      </li>
-                    ))}
-                  {Object.keys(emotions.by_source).length === 0 && (
-                    <li className="text-slate-500 italic">No sources yet.</li>
-                  )}
+              {insights && insights.highlights.length > 0 ? (
+                <ul className="text-sm space-y-2 list-disc pl-5">
+                  {insights.highlights.map((h, i) => (
+                    <li key={i}>{h}</li>
+                  ))}
                 </ul>
+              ) : (
+                <div className="text-sm text-slate-500 italic">
+                  Try a check-in, journal entry or wellness exercise to see
+                  patterns here.
+                </div>
               )}
             </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-            <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-              Insights
-            </h2>
-            {insights && insights.highlights.length > 0 ? (
-              <ul className="text-sm space-y-2 list-disc pl-5">
-                {insights.highlights.map((h, i) => (
-                  <li key={i}>{h}</li>
-                ))}
-              </ul>
-            ) : (
-              <div className="text-sm text-slate-500 italic">
-                Try a check-in, journal entry or wellness exercise to see
-                patterns here.
-              </div>
-            )}
-          </div>
+          </details>
         </>
       )}
     </div>

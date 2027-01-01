@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api } from '../lib/api'
+import { api, errorMessage } from '../lib/api'
 
 type Summary = {
   id: string
@@ -110,8 +110,7 @@ export default function TherapistsPage() {
       setTotal(r.data.total)
       setError(null)
     } catch (e) {
-      const err = e as { response?: { data?: { detail?: string } }; message?: string }
-      setError(err.response?.data?.detail || err.message || 'Failed to load')
+      setError(errorMessage(e, 'Failed to load'))
     } finally {
       setLoading(false)
     }
@@ -144,8 +143,9 @@ export default function TherapistsPage() {
           />
 
           <div>
-            <label className="text-xs uppercase text-slate-500">Specialization</label>
+            <label htmlFor="therapists-specialization" className="text-xs uppercase text-slate-500">Specialization</label>
             <select
+              id="therapists-specialization"
               className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
               value={specialization}
               onChange={(e) => setSpecialization(e.target.value)}
@@ -160,8 +160,9 @@ export default function TherapistsPage() {
           </div>
 
           <div>
-            <label className="text-xs uppercase text-slate-500">Language</label>
+            <label htmlFor="therapists-language" className="text-xs uppercase text-slate-500">Language</label>
             <select
+              id="therapists-language"
               className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
               value={language}
               onChange={(e) => setLanguage(e.target.value)}
@@ -176,8 +177,9 @@ export default function TherapistsPage() {
           </div>
 
           <div>
-            <label className="text-xs uppercase text-slate-500">Country</label>
+            <label htmlFor="therapists-country" className="text-xs uppercase text-slate-500">Country</label>
             <select
+              id="therapists-country"
               className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
               value={country}
               onChange={(e) => setCountry(e.target.value)}
@@ -191,8 +193,9 @@ export default function TherapistsPage() {
           </div>
 
           <div>
-            <label className="text-xs uppercase text-slate-500">Modality</label>
+            <label htmlFor="therapists-modality" className="text-xs uppercase text-slate-500">Modality</label>
             <select
+              id="therapists-modality"
               className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
               value={modality}
               onChange={(e) => setModality(e.target.value)}
@@ -204,8 +207,9 @@ export default function TherapistsPage() {
           </div>
 
           <div>
-            <label className="text-xs uppercase text-slate-500">Sort</label>
+            <label htmlFor="therapists-sort" className="text-xs uppercase text-slate-500">Sort</label>
             <select
+              id="therapists-sort"
               className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
               value={order}
               onChange={(e) => setOrder(e.target.value)}
@@ -267,20 +271,20 @@ export default function TherapistsPage() {
                   </div>
                   <div className="flex flex-col items-end gap-1">
                     {t.verified ? (
-                      <span className="text-[10px] uppercase rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200 px-2 py-0.5">
+                      <span className="text-xs uppercase rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200 px-2 py-0.5">
                         verified
                       </span>
                     ) : (
-                      <span className="text-[10px] uppercase rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200 px-2 py-0.5">
+                      <span className="text-xs uppercase rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200 px-2 py-0.5">
                         {t.verification_status}
                       </span>
                     )}
                     {t.accepts_new_clients ? (
-                      <span className="text-[10px] uppercase rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200 px-2 py-0.5">
+                      <span className="text-xs uppercase rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200 px-2 py-0.5">
                         accepting
                       </span>
                     ) : (
-                      <span className="text-[10px] uppercase rounded-full bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 px-2 py-0.5">
+                      <span className="text-xs uppercase rounded-full bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 px-2 py-0.5">
                         waitlist
                       </span>
                     )}
@@ -290,15 +294,15 @@ export default function TherapistsPage() {
                   {t.specializations.slice(0, 5).map((s) => (
                     <span
                       key={s}
-                      className="text-[11px] rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5"
+                      className="text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5"
                     >
                       {s.replace(/_/g, ' ')}
                     </span>
                   ))}
-                  <span className="text-[11px] text-slate-500 pl-1">
+                  <span className="text-xs text-slate-500 pl-1">
                     {t.languages.join(' · ')}
                   </span>
-                  <span className="text-[11px] text-slate-500 pl-1">
+                  <span className="text-xs text-slate-500 pl-1">
                     {t.offers_online ? 'online' : ''}
                     {t.offers_online && t.offers_in_person ? ' · ' : ''}
                     {t.offers_in_person ? 'in person' : ''}

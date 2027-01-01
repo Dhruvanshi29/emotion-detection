@@ -14,6 +14,7 @@ from app.api.emotion import router as emotion_router
 from app.api.journal import router as journal_router
 from app.api.memory import router as memory_router
 from app.api.privacy import router as privacy_router
+from app.api.realtime import router as realtime_router
 from app.api.reminders import router as reminders_router
 from app.api.users import router as users_router
 from app.api.wellness import router as wellness_router
@@ -224,3 +225,4 @@ app.include_router(reminders_router)
 app.include_router(dashboard_router)
 app.include_router(memory_router)
 app.include_router(privacy_router)
+app.include_router(realtime_router)

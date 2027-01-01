@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { api } from '../lib/api'
+import { api, errorMessage } from '../lib/api'
+import { useAction } from '../lib/useAction'
 
 type Memory = {
   id: string
@@ -55,12 +56,8 @@ export default function MemoryPage() {
   })
   const memories = memoryQuery.data ?? []
   const loading = memoryQuery.isPending
-  const queryError = memoryQuery.error as
-    | { response?: { data?: { detail?: string } }; message?: string }
-    | null
-  const error = queryError
-    ? queryError.response?.data?.detail || queryError.message || 'Failed to load'
-    : null
+  const action = useAction()
+  const error = action.error ?? (memoryQuery.error ? errorMessage(memoryQuery.error, 'Failed to load') : null)
 
   // Create form
   const [title, setTitle] = useState('')
@@ -86,7 +83,7 @@ export default function MemoryPage() {
   async function submitCreate() {
     if (!title.trim() || !content.trim()) return
     setBusy(true)
-    try {
+    await action.run(async () => {
       await api.post('/memory', {
         kind,
         title: title.trim(),
@@ -97,19 +94,20 @@ export default function MemoryPage() {
       setContent('')
       setPinned(false)
       await load()
-    } finally {
-      setBusy(false)
-    }
+    }, 'That memory could not be saved.')
+    setBusy(false)
   }
 
   async function togglePin(m: Memory) {
-    await api.patch(`/memory/${m.id}`, { pinned: !m.pinned })
+    await action.run(() => api.patch(`/memory/${m.id}`, { pinned: !m.pinned }), 'That memory could not be changed.')
     await load()
   }
 
   async function removeMemory(m: Memory) {
     if (!window.confirm(`Delete "${m.title}"?`)) return
-    await api.delete(`/memory/${m.id}`)
+    if (await action.run(() => api.delete(`/memory/${m.id}`), 'That memory could not be deleted.')) {
+      setHits((prev) => prev && prev.filter((h) => h.memory.id !== m.id))
+    }
     await load()
   }
 
@@ -120,47 +118,45 @@ export default function MemoryPage() {
       )
     )
       return
-    await api.delete('/memory')
+    if (await action.run(() => api.delete('/memory'), 'Your memories could not be deleted.')) setHits(null)
     await load()
   }
 
   async function runSearch() {
     if (!query.trim()) return
     setSearching(true)
-    try {
+    await action.run(async () => {
       const r = await api.post<{ hits: Hit[] }>('/memory/search', {
         query: query.trim(),
         k: 5,
       })
       setHits(r.data.hits)
-    } finally {
-      setSearching(false)
-    }
+    }, 'The search did not work. Please try again.')
+    setSearching(false)
   }
 
   async function runExtract() {
     if (!extractText.trim()) return
     setExtracting(true)
-    try {
+    await action.run(async () => {
       const r = await api.post<{ candidates: Candidate[] }>('/memory/extract', {
         text: extractText.trim(),
         source: 'chat',
       })
       setCandidates(r.data.candidates)
-    } finally {
-      setExtracting(false)
-    }
+    }, 'That text could not be read. Please try again.')
+    setExtracting(false)
   }
 
   async function saveCandidate(c: Candidate) {
-    await api.post('/memory', {
+    const saved = await action.run(() => api.post('/memory', {
       kind: c.kind,
       title: c.title,
       content: c.content,
       source: 'auto',
       importance: c.confidence,
-    })
-    setCandidates((prev) => (prev ? prev.filter((x) => x !== c) : prev))
+    }), 'That memory could not be saved.')
+    if (saved) setCandidates((prev) => prev && prev.filter((x) => x !== c))
     await load()
   }
 
@@ -208,6 +204,7 @@ export default function MemoryPage() {
               />
               <div className="flex items-center gap-3">
                 <select
+                  aria-label="Kind of memory"
                   className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
                   value={kind}
                   onChange={(e) => setKind(e.target.value)}
@@ -257,16 +254,16 @@ export default function MemoryPage() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`text-[10px] uppercase rounded-full px-2 py-0.5 ${KIND_COLORS[m.kind] ?? ''}`}
+                          className={`text-xs uppercase rounded-full px-2 py-0.5 ${KIND_COLORS[m.kind] ?? ''}`}
                         >
                           {m.kind}
                         </span>
                         {m.pinned && (
-                          <span className="text-[10px] uppercase rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200 px-2 py-0.5">
+                          <span className="text-xs uppercase rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200 px-2 py-0.5">
                             pinned
                           </span>
                         )}
-                        <span className="text-[11px] text-slate-500">
+                        <span className="text-xs text-slate-500">
                           importance {Math.round(m.importance * 100)}%
                         </span>
                       </div>
@@ -279,7 +276,7 @@ export default function MemoryPage() {
                           {m.tags.map((t) => (
                             <span
                               key={t}
-                              className="text-[10px] rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5"
+                              className="text-xs rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5"
                             >
                               #{t}
                             </span>
@@ -287,18 +284,18 @@ export default function MemoryPage() {
                         </div>
                       )}
                     </div>
-                    <div className="flex flex-col gap-1 items-end">
+                    <div className="flex flex-col gap-2 items-end">
                       <button
                         onClick={() => void togglePin(m)}
-                        className="text-[11px] uppercase rounded-full border border-slate-300 dark:border-slate-700 px-2 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="text-sm rounded-full border border-slate-300 dark:border-slate-700 px-4 hover:bg-slate-100 dark:hover:bg-slate-800"
                       >
-                        {m.pinned ? 'unpin' : 'pin'}
+                        {m.pinned ? 'Unpin' : 'Pin'}
                       </button>
                       <button
                         onClick={() => void removeMemory(m)}
-                        className="text-[11px] uppercase rounded-full border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-2 py-0.5 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                        className="text-sm rounded-full border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-4 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                       >
-                        delete
+                        Delete
                       </button>
                     </div>
                   </div>
@@ -347,10 +344,10 @@ export default function MemoryPage() {
                           {h.memory.content}
                         </div>
                         <div className="flex items-center justify-between mt-1">
-                          <span className="text-[11px] text-slate-500">
+                          <span className="text-xs text-slate-500">
                             score {h.score.toFixed(2)}
                           </span>
-                          <span className="text-[11px] text-slate-500">
+                          <span className="text-xs text-slate-500">
                             {h.reasons.join(' · ')}
                           </span>
                         </div>
@@ -395,11 +392,11 @@ export default function MemoryPage() {
                       >
                         <div className="flex items-center gap-2">
                           <span
-                            className={`text-[10px] uppercase rounded-full px-2 py-0.5 ${KIND_COLORS[c.kind] ?? ''}`}
+                            className={`text-xs uppercase rounded-full px-2 py-0.5 ${KIND_COLORS[c.kind] ?? ''}`}
                           >
                             {c.kind}
                           </span>
-                          <span className="text-[11px] text-slate-500">
+                          <span className="text-xs text-slate-500">
                             {Math.round(c.confidence * 100)}%
                           </span>
                         </div>
@@ -407,7 +404,7 @@ export default function MemoryPage() {
                         <div className="text-xs text-slate-500">{c.content}</div>
                         <button
                           onClick={() => void saveCandidate(c)}
-                          className="mt-1 text-[11px] uppercase text-indigo-600 hover:underline"
+                          className="mt-1 text-xs uppercase text-indigo-600 hover:underline"
                         >
                           save
                         </button>

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from sqlalchemy import desc, select
@@ -21,6 +22,7 @@ from app.services.ai.system_prompts import (
     SAFE_UNSAFE_OUTPUT_REPLY,
     WELLNESS_SYSTEM_PROMPT,
 )
+from app.services import emotion_service, realtime
 from app.services.safety import classify, scan_output
 
 # How many prior turns (user+assistant combined) to include as context.
@@ -252,11 +254,15 @@ async def send_message(
 
     if not conv.title:
         conv.title = _derive_title(content)
+    # New messages do not touch this row by themselves, so without this an old
+    # conversation never moved up the list or counted as recent activity.
+    conv.updated_at = datetime.now(timezone.utc)
 
     await db.commit()
     await db.refresh(conv)
     await db.refresh(user_msg)
     await db.refresh(assistant_msg)
+    realtime.publish(user_id, "chat", conversation_id=conv.id)
 
     return SendResult(
         conversation=conv,
@@ -264,6 +270,10 @@ async def send_message(
         assistant_message=assistant_msg,
         risk_level=risk.level,
     )
+
+
+async def message_exists(db: AsyncSession, message_id: str) -> bool:
+    return await db.get(Message, message_id) is not None
 
 
 async def list_conversations(
@@ -317,6 +327,9 @@ async def delete_conversation(
     )
     if conv is None:
         return False
+    await emotion_service.scrub_text_for_refs(
+        db, user_id=user_id, source="chat", ref_ids=[m.id for m in conv.messages]
+    )
     await db.delete(conv)
     await db.commit()
     return True

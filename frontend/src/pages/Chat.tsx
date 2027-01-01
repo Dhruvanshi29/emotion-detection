@@ -1,6 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
-import { api, getAccessToken } from '../lib/api'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { HelpCard } from '../components/HelpLines'
+import { useSearchParams } from 'react-router-dom'
+import { api, authorizedFetch, errorMessage } from '../lib/api'
+import { useAuth } from '../lib/auth'
+import { useDraft, writeDraft } from '../lib/draft'
+import { EMOTION_EMOJI } from '../lib/emotions'
+import { readEvents } from '../lib/sse'
 
 type Msg = {
   id?: string
@@ -26,6 +32,11 @@ type Conversation = {
   updated_at: string
 }
 
+type ChatEmotion = { source_ref_id: string | null; dominant_emotion: string }
+
+/** A turn being sent, and which conversation it was typed into. */
+type Pending = { slot: string; content: string; reply: string; before: number }
+
 type ConversationDetail = Conversation & { messages: Msg[] }
 
 const WELCOME: Msg = {
@@ -36,140 +47,147 @@ const WELCOME: Msg = {
 
 export default function ChatPage() {
   const qc = useQueryClient()
-  const [activeId, setActiveId] = useState<string | null>(null)
-  const [draftMessages, setDraftMessages] = useState<Msg[]>([WELCOME])
-  const [input, setInput] = useState('')
-  const [optimisticUser, setOptimisticUser] = useState<Msg | null>(null)
-  const [streamingText, setStreamingText] = useState('')
+  const { user } = useAuth()
+  // In the address, so reload, Back and bookmarks return to the same conversation.
+  const [params, setParams] = useSearchParams()
+  const activeId = params.get('c')
+  const [draft, setDraft] = useState(0)
+  const [input, setInput] = useDraft(`${user?.id}:chat:${activeId ?? 'new'}`, '')
+  const [pending, setPending] = useState<Pending | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [listOpen, setListOpen] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
+
+  // Names what is on screen, so a reply can tell whether it still belongs there.
+  const slot = activeId ?? `draft-${draft}`
+  const slotRef = useRef(slot)
+  useEffect(() => {
+    slotRef.current = slot
+  }, [slot])
 
   const convs = useQuery({
     queryKey: ['conversations'],
-    queryFn: async () => {
-      const r = await api.get<Conversation[]>('/chat/conversations')
-      return r.data
-    },
+    queryFn: async () => (await api.get<Conversation[]>('/chat/conversations')).data,
   })
+
+  const loadConversation = async (id: string) =>
+    (await api.get<ConversationDetail>(`/chat/conversations/${id}`)).data
 
   const active = useQuery({
     queryKey: ['conversation', activeId],
     enabled: !!activeId,
-    queryFn: async () => {
-      const r = await api.get<ConversationDetail>(
-        `/chat/conversations/${activeId}`,
-      )
-      return r.data
-    },
+    queryFn: () => loadConversation(activeId!),
   })
 
-  const storedMessages: Msg[] = activeId
-    ? active.data?.messages ?? []
-    : draftMessages
-  const messages = [
-    ...storedMessages,
-    ...(optimisticUser ? [optimisticUser] : []),
-    ...(streamingText ? [{ role: 'assistant' as const, content: streamingText }] : []),
+  // Each message's feeling is worked out just after it is sent; the live
+  // connection refreshes this the moment it is ready.
+  const emotions = useQuery({
+    queryKey: ['emotion', 'chat-messages'],
+    queryFn: async () => (await api.get<ChatEmotion[]>('/emotion/events?source=chat&limit=200')).data,
+  })
+  const emotionOf = new Map(emotions.data?.map((e) => [e.source_ref_id, e.dominant_emotion]))
+
+  const stored: Msg[] = activeId ? active.data?.messages ?? [] : [WELCOME]
+  // The saved turn can arrive over the live connection before the reply has
+  // finished appearing; never show both copies.
+  const sending = pending?.slot === slot && stored.length <= pending.before ? pending : null
+  const messages: Msg[] = [
+    ...stored,
+    ...(sending ? [{ role: 'user' as const, content: sending.content }] : []),
+    ...(sending?.reply ? [{ role: 'assistant' as const, content: sending.reply }] : []),
   ]
 
+  // One card, at the most recent message that signals danger, rather than one for each.
+  const helpAt = messages.findLastIndex((m) => m.risk_level === 'high')
+
   useEffect(() => {
-    setTimeout(
-      () => boxRef.current?.scrollTo({ top: 1e9, behavior: 'smooth' }),
-      30,
-    )
-  }, [messages.length, active.isFetching])
+    boxRef.current?.scrollTo({ top: boxRef.current.scrollHeight })
+  }, [slot, messages.length, sending?.reply])
 
   const send = useMutation({
-    mutationFn: async (content: string) => {
-      const response = await fetch(`${api.defaults.baseURL || ''}/chat/message/stream`, {
+    mutationFn: async ({ content }: { content: string; slot: string }) => {
+      const response = await authorizedFetch('/chat/message/stream', {
         method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ conversation_id: activeId ?? undefined, content, max_tokens: 1024 }),
       })
-      if (!response.ok || !response.body) throw new Error('Unable to reach your companion')
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let result: ChatResp | null = null
-      while (true) {
-        const { done, value } = await reader.read()
-        buffer += decoder.decode(value, { stream: !done })
-        const blocks = buffer.split(/\r?\n\r?\n/)
-        buffer = blocks.pop() ?? ''
-        for (const block of blocks) {
-          const lines = block.split(/\r?\n/)
-          const event = lines.find((line) => line.startsWith('event:'))?.slice(6).trim()
-          const data = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n')
-          if (event === 'delta') setStreamingText((current) => current + data)
-          if (event === 'done') result = JSON.parse(data) as ChatResp
-          if (event === 'error') throw new Error(data)
-        }
-        if (done) break
+      if (!response.ok) {
+        const detail = (await response.json().catch(() => null))?.detail
+        throw new Error(typeof detail === 'string' ? detail : 'Saaya could not answer just now.')
       }
-      if (!result) throw new Error('The response ended early')
-      return result
+      for await (const { event, data } of readEvents(response)) {
+        if (event === 'delta') setPending((p) => p && { ...p, reply: p.reply + data })
+        if (event === 'done') return JSON.parse(data) as ChatResp
+        if (event === 'error') throw new Error('Saaya could not answer just now.')
+      }
+      throw new Error('The reply was cut short.')
     },
-    onSuccess: async (data) => {
-      if (!activeId) setActiveId(data.conversation_id)
-      await qc.invalidateQueries({ queryKey: ['conversations'] })
-      await qc.invalidateQueries({
-        queryKey: ['conversation', data.conversation_id],
-      })
-      setOptimisticUser(null)
-      setStreamingText('')
+    onSuccess: async (data, sent) => {
+      const id = data.conversation_id
+      await qc.fetchQuery({ queryKey: ['conversation', id], queryFn: () => loadConversation(id), staleTime: 0 }).catch(() => {})
+      // Follow the new conversation only if they are still looking at it.
+      if (slotRef.current === sent.slot) setParams({ c: id }, { replace: true })
+      setPending(null)
     },
-    onError: () => {
-      // Show a soft failure locally; server persistence is atomic so nothing
-      // is left in a half state.
-      setOptimisticUser(null)
-      setStreamingText('')
+    onError: (e, sent) => {
+      setPending(null)
+      // `fetch` reports a lost connection as a bare TypeError.
+      setError(e instanceof TypeError ? 'Could not reach Saaya. Your message is still here to send again.' : e.message)
+      if (slotRef.current === sent.slot) setInput(input || sent.content)
+      else writeDraft(`${user?.id}:chat:${sent.slot.startsWith('draft-') ? 'new' : sent.slot}`, sent.content)
+      if (activeId) void qc.invalidateQueries({ queryKey: ['conversation', activeId] })
     },
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['conversations'] }),
   })
 
-  async function submit(e: React.FormEvent) {
+  function submit(e: React.FormEvent) {
     e.preventDefault()
-    const text = input.trim()
-    if (!text || send.isPending) return
-    setInput('')
-    setOptimisticUser({ role: 'user', content: text })
-    send.mutate(text)
+    const content = input.trim()
+    if (!content || send.isPending) return
+    setInput(null)
+    setError(null)
+    setPending({ slot, content, reply: '', before: stored.length })
+    send.mutate({ content, slot })
   }
 
-  function newConversation() {
-    setActiveId(null)
-    setDraftMessages([WELCOME])
-    setOptimisticUser(null)
-    setStreamingText('')
+  function open(id: string | null, replace = false) {
+    setParams(id ? { c: id } : {}, { replace })
+    if (!id) setDraft((n) => n + 1)
+    setError(null)
+    setListOpen(false)
   }
 
-  async function archiveActive() {
-    if (!activeId) return
-    await api.patch(`/chat/conversations/${activeId}`, { archived: true })
+  async function change(action: () => Promise<unknown>, failure: string) {
+    try {
+      await action()
+      open(null, true) // Back must not lead to a conversation that is gone.
+    } catch (e) {
+      setError(errorMessage(e, failure))
+    }
     await qc.invalidateQueries({ queryKey: ['conversations'] })
-    newConversation()
   }
 
-  async function deleteActive() {
-    if (!activeId || !confirm('Delete this conversation permanently?')) return
-    await api.delete(`/chat/conversations/${activeId}`)
-    await qc.invalidateQueries({ queryKey: ['conversations'] })
-    newConversation()
+  function archiveActive() {
+    void change(() => api.patch(`/chat/conversations/${activeId}`, { archived: true }), 'This conversation could not be archived.')
+  }
+
+  function deleteActive() {
+    if (!confirm('Delete this conversation permanently?')) return
+    void change(() => api.delete(`/chat/conversations/${activeId}`), 'This conversation could not be deleted.')
   }
 
   return (
-    <div className="mx-auto max-w-6xl h-[calc(100vh-132px)] min-h-[560px] flex gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 overflow-hidden">
+    <div className="mx-auto max-w-6xl h-[calc(100vh-132px)] max-[820px]:h-[calc(100dvh-190px)] min-h-[420px] flex sm:gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 overflow-hidden">
       {/* Sidebar */}
-      <aside className="w-60 shrink-0 py-4 hidden sm:flex flex-col border-r border-slate-200 dark:border-slate-800 pr-3">
+      <aside className={`${listOpen ? 'flex w-full' : 'hidden'} sm:flex sm:w-60 shrink-0 py-4 flex-col sm:border-r border-slate-200 dark:border-slate-800 px-3`}>
         <button
-          onClick={newConversation}
+          onClick={() => open(null)}
           className="w-full rounded-md bg-indigo-600 text-white py-2 mb-3 hover:bg-indigo-700"
         >
           + A fresh conversation
         </button>
         <div className="overflow-y-auto space-y-1 text-sm">
+          {convs.isError && <div className="text-red-600 px-2 py-3">Your conversations could not be loaded.</div>}
           {convs.data?.length === 0 && (
             <div className="text-slate-500 italic px-2 py-3">
               Your conversations will rest here.
@@ -178,7 +196,7 @@ export default function ChatPage() {
           {convs.data?.map((c) => (
             <button
               key={c.id}
-              onClick={() => setActiveId(c.id)}
+              onClick={() => open(c.id)}
               className={
                 'w-full text-left rounded-md px-2 py-1.5 truncate ' +
                 (activeId === c.id
@@ -194,46 +212,71 @@ export default function ChatPage() {
       </aside>
 
       {/* Main */}
-      <section className="flex-1 flex flex-col min-w-0">
+      <section className={`${listOpen ? 'hidden sm:flex' : 'flex'} flex-1 flex-col min-w-0`}>
+        <div className={`${activeId ? 'flex' : 'flex sm:hidden'} items-center gap-2 border-b border-slate-200 px-2 dark:border-slate-800`}>
+          <button type="button" onClick={() => setListOpen(true)} className="sm:hidden px-1 py-2.5 text-sm">
+            ☰ Conversations
+          </button>
+          {activeId && (
+            <>
+              <button type="button" popoverTarget="chat-options" aria-label="Conversation options" className="ml-auto min-w-11 py-2 text-xl">⋯</button>
+              <div id="chat-options" popover="auto" className="options-menu">
+                <button type="button" popoverTarget="chat-options" onClick={archiveActive}>Archive conversation</button>
+                <button type="button" popoverTarget="chat-options" onClick={deleteActive} className="text-rose-700 dark:text-rose-300">Delete conversation</button>
+              </div>
+            </>
+          )}
+        </div>
         <div
           ref={boxRef}
           className="flex-1 overflow-y-auto py-4 space-y-3 px-2"
           aria-live="polite"
         >
           {messages.map((m, i) => (
-            <div
-              key={m.id ?? i}
-              className={
-                m.role === 'user' ? 'flex justify-end' : 'flex justify-start'
-              }
-            >
+            <Fragment key={m.id ?? i}>
               <div
                 className={
-                  'max-w-[80%] rounded-2xl px-4 py-2 whitespace-pre-wrap ' +
-                  (m.role === 'user'
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100')
+                  m.role === 'user' ? 'flex justify-end' : 'flex justify-start'
                 }
               >
-                {m.content}
-                {m.risk_level && m.risk_level !== 'none' && m.role === 'user' && (
-                  <div className="mt-1 text-xs opacity-70 uppercase tracking-wide">
-                    signal: {m.risk_level}
-                  </div>
-                )}
+                <div
+                  className={
+                    'max-w-[80%] rounded-2xl px-4 py-2 whitespace-pre-wrap ' +
+                    (m.role === 'user'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100')
+                  }
+                >
+                  {m.content}
+                  {m.role === 'user' && m.id && EMOTION_EMOJI[emotionOf.get(m.id) ?? ''] && (
+                    <div className="mt-1 text-xs capitalize text-white/80">
+                      <span aria-hidden="true">{EMOTION_EMOJI[emotionOf.get(m.id)!]}</span> {emotionOf.get(m.id)}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
+              {i === helpAt && <HelpCard />}
+            </Fragment>
           ))}
-          {send.isPending && !streamingText && (
+          {active.isPending && activeId && <div className="text-sm text-slate-500 px-2">Loading…</div>}
+          {active.isError && <div className="text-sm text-red-600 px-2">This conversation could not be loaded.</div>}
+          {sending && !sending.reply && (
             <div className="text-sm text-slate-500 italic px-2">Thinking…</div>
           )}
         </div>
-        <form onSubmit={submit} className="py-3 flex gap-2 px-2">
+        {error && (
+          <div role="alert" className="mx-2 rounded-md border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-200">
+            {error}
+          </div>
+        )}
+        <form onSubmit={submit} className="py-3 flex flex-wrap justify-end gap-2 px-2">
           <input
+            aria-label="Your message"
+            maxLength={8000}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Share as much or as little as you like…"
-            className="flex-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
+            className="min-w-0 basis-48 flex-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
           />
           <button
             type="submit"
@@ -242,19 +285,6 @@ export default function ChatPage() {
           >
             Share
           </button>
-          {activeId && (
-            <>
-              <button
-                type="button"
-                onClick={archiveActive}
-                className="rounded-md border border-slate-300 dark:border-slate-700 px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm"
-                title="Archive this chat"
-              >
-                Archive
-              </button>
-              <button type="button" onClick={deleteActive} className="rounded-md border border-rose-300 px-3 py-2 text-sm text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950" title="Delete this conversation">Delete</button>
-            </>
-          )}
         </form>
         <p className="text-xs text-slate-500 pb-3 text-center px-2">
           This is not medical or crisis care. If you are in immediate danger,

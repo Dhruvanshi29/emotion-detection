@@ -1,8 +1,9 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api } from '../lib/api'
+import { api, errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { useAction } from '../lib/useAction'
 
 type ConsentEvent = {
   id: string
@@ -52,7 +53,9 @@ const CATEGORIES = [
 
 export default function PrivacyPage() {
   const nav = useNavigate()
-  const { logout } = useAuth()
+  const { logout, refreshMe } = useAuth()
+  const qc = useQueryClient()
+  const action = useAction()
   const privacyQuery = useQuery({
     queryKey: ['privacy', 'overview'],
     queryFn: async () => {
@@ -66,12 +69,7 @@ export default function PrivacyPage() {
   const consent = privacyQuery.data?.consent ?? null
   const audit = privacyQuery.data?.audit ?? []
   const loading = privacyQuery.isPending
-  const queryError = privacyQuery.error as
-    | { response?: { data?: { detail?: string } }; message?: string }
-    | null
-  const error = queryError
-    ? queryError.response?.data?.detail || queryError.message || 'Failed to load'
-    : null
+  const error = action.error ?? (privacyQuery.error ? errorMessage(privacyQuery.error, 'Failed to load') : null)
   const [busy, setBusy] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState('')
 
@@ -81,17 +79,17 @@ export default function PrivacyPage() {
 
   async function toggle(kind: string, granted: boolean) {
     setBusy(`consent:${kind}`)
-    try {
+    // The check-in pages read consent from the signed-in user, so refresh that too.
+    await action.run(async () => {
       await api.post('/consent', { kind, granted, source: 'settings' })
-      await load()
-    } finally {
-      setBusy(null)
-    }
+      await Promise.all([load(), refreshMe()])
+    }, 'That choice could not be saved.')
+    setBusy(null)
   }
 
   async function exportData() {
     setBusy('export')
-    try {
+    await action.run(async () => {
       const r = await api.get('/privacy/export')
       const blob = new Blob([JSON.stringify(r.data, null, 2)], {
         type: 'application/json',
@@ -102,9 +100,8 @@ export default function PrivacyPage() {
       a.download = `wellness-export-${new Date().toISOString().slice(0, 10)}.json`
       a.click()
       URL.revokeObjectURL(url)
-    } finally {
-      setBusy(null)
-    }
+    }, 'Your data could not be prepared. Please try again.')
+    setBusy(null)
   }
 
   async function deleteCategory(id: string) {
@@ -115,28 +112,30 @@ export default function PrivacyPage() {
     )
       return
     setBusy(`cat:${id}`)
-    try {
+    await action.run(async () => {
       await api.delete(`/privacy/data/${id}`)
-      await load()
-    } finally {
-      setBusy(null)
-    }
+      // Every page may hold a copy of what was just deleted.
+      qc.removeQueries({ type: 'inactive' })
+      await qc.invalidateQueries()
+    }, 'That data could not be deleted.')
+    setBusy(null)
   }
 
   async function deleteAccount() {
     if (confirmDelete.trim().toUpperCase() !== 'DELETE') return
     setBusy('account')
-    try {
-      await api.request({
+    const deleted = await action.run(
+      () => api.request({
         method: 'DELETE',
         url: '/privacy/account',
         data: { confirm: 'DELETE' },
-      })
-      await logout()
-      nav('/register')
-    } finally {
-      setBusy(null)
-    }
+      }),
+      'Your account could not be deleted. Nothing was changed.',
+    )
+    setBusy(null)
+    if (!deleted) return
+    await logout()
+    nav('/register')
   }
 
   return (
@@ -176,15 +175,18 @@ export default function PrivacyPage() {
                       <div className="text-xs text-slate-500">{help}</div>
                     </div>
                     <button
+                      role="switch"
+                      aria-checked={on}
+                      aria-label={label}
                       onClick={() => void toggle(kind, !on)}
                       disabled={busy === key}
-                      className={`text-xs uppercase rounded-full px-3 py-1 border ${
+                      className={`text-sm rounded-full px-4 border ${
                         on
                           ? 'bg-emerald-600 border-emerald-600 text-white'
                           : 'border-slate-300 dark:border-slate-700'
                       }`}
                     >
-                      {on ? 'granted' : 'off'}
+                      {on ? 'On' : 'Off'}
                     </button>
                   </li>
                 )
@@ -224,9 +226,9 @@ export default function PrivacyPage() {
                   <button
                     onClick={() => void deleteCategory(c.id)}
                     disabled={busy === `cat:${c.id}`}
-                    className="text-xs uppercase rounded-full border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-2 py-1 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                    className="text-sm rounded-full border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-4 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                   >
-                    clear
+                    Clear
                   </button>
                 </li>
               ))}
@@ -250,12 +252,12 @@ export default function PrivacyPage() {
                     className="flex items-center justify-between gap-3 py-1"
                   >
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] uppercase rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5">
+                      <span className="text-xs uppercase rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5">
                         {a.category}
                       </span>
                       <span>{a.action}</span>
                     </div>
-                    <span className="text-[11px] text-slate-500">
+                    <span className="text-xs text-slate-500">
                       {new Date(a.created_at).toLocaleString()}
                     </span>
                   </li>

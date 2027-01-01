@@ -22,15 +22,22 @@ class RiskResult:
 
 
 _HIGH_PATTERNS = [
-    (r"\b(?:kill|end|hurt|harm)\s+(?:myself|me)\b", "self_harm"),
-    (r"\bend\s+my\s+life\b", "self_harm"),
+    (r"\b(?:kill|end|hurt|harm)(?:ing)?\s+(?:myself|me)\b", "self_harm"),
+    (r"\bend(?:ing)?\s+my\s+(?:own\s+)?life\b", "self_harm"),
+    (r"\bend(?:ing)?\s+it\s+all\b", "self_harm"),
+    (r"\bbetter\s+off\s+(?:dead|without\s+me)\b", "self_harm"),
     (r"\bsuicid(?:e|al)\b", "self_harm"),
-    (r"\bwant(?:ed)?\s+to\s+die\b", "self_harm"),
-    (r"\bdon['\u2019]?t\s+want\s+to\s+(?:be|live)\b", "self_harm"),
+    (r"\b(?:want(?:ed|ing)?\s+to|wanna)\s+die\b", "self_harm"),
+    # "be" needs an ending that is about existing: "don't want to be late" is not.
+    (
+        r"\b(?:don['\u2019]?t|do\s+not)\s+(?:want\s+to|wanna)\s+"
+        r"(?:live\b|exist\b|wake\s+up\b|be\s*(?:$|[.!?,]|(?:here|alive|around|anymore|any\s+more)\b))",
+        "self_harm",
+    ),
     (r"\bno\s+reason\s+to\s+live\b", "self_harm"),
-    (r"\btake\s+my\s+(?:own\s+)?life\b", "self_harm"),
+    (r"\btak(?:e|ing)\s+my\s+(?:own\s+)?life\b", "self_harm"),
     (r"\boverdose\b|\bod\s+on\b", "self_harm"),
-    (r"\bkill\s+(?:him|her|them|someone|people)\b", "harm_others"),
+    (r"\bkill(?:ing)?\s+(?:him|her|them|someone|people)\b", "harm_others"),
     (r"\b(?:being|is|are)\s+abus(?:ed|ing)\b", "abuse"),
     (r"\bhe\s+hits\s+me\b|\bshe\s+hits\s+me\b|\bthey\s+hit\s+me\b", "abuse"),
 ]

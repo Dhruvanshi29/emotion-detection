@@ -7,7 +7,7 @@ from typing import Annotated, List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import CurrentUser, EmotionAnalyzerDep, STTRouterDep
+from app.api.deps import CurrentUser, EmotionAnalyzerDep, STTRouterDep, rate_limit
 from app.core.config import get_settings
 from app.db import session as _session_mod
 from app.db.session import get_db
@@ -81,6 +81,12 @@ async def list_events(
     return [EmotionEventRead.model_validate(e) for e in events]
 
 
+@router.delete("/events/{event_id}", status_code=204)
+async def delete_check_in(event_id: str, user: CurrentUser, db: DbDep) -> None:
+    if not await emotion_service.delete_check_in(db, user_id=user.id, event_id=event_id):
+        raise HTTPException(status_code=404, detail="check-in not found")
+
+
 @router.get("/message/{message_id}", response_model=Optional[EmotionEventRead])
 async def get_event_for_message(
     message_id: str,
@@ -112,6 +118,9 @@ async def analyze_audio(
     source_ref_id: Optional[str] = Form(default=None),
     language: Optional[str] = Form(default=None),
     provider: Optional[str] = Form(default=None),
+    _rl: None = Depends(
+        rate_limit("voice", limit_setting="voice_rate_limit_per_minute")
+    ),
 ) -> VoiceAnalyzeResponse:
     """Transcribe an audio recording, extract acoustic signals, and analyze
     emotion from the transcript. Requires explicit `mic_consent` on the user
@@ -257,6 +266,11 @@ async def submit_facial_signals(
         raise HTTPException(
             status_code=403,
             detail="camera consent required — enable it in your profile",
+        )
+
+    if req.faces_detected_ratio == 0:
+        raise HTTPException(
+            status_code=422, detail="no face was visible, so there is nothing to save"
         )
 
     async with _session_mod.SessionLocal() as db:

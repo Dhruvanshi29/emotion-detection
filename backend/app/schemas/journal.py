@@ -20,6 +20,8 @@ class JournalUpdate(BaseModel):
     content: Optional[str] = Field(default=None, min_length=1, max_length=20000)
     mood: Optional[int] = Field(default=None, ge=1, le=5)
     tags: Optional[List[str]] = Field(default=None, max_length=20)
+    # When the text changes, generate a fresh reflection for the new version.
+    analyze: bool = True
 
 
 class JournalAnalysisRead(BaseModel):

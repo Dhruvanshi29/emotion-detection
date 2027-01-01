@@ -1,6 +1,7 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
-import { api } from '../lib/api'
+import { api, errorMessage } from '../lib/api'
+import { useAction } from '../lib/useAction'
 
 type Reminder = {
   id: string
@@ -89,12 +90,9 @@ export default function RemindersPage() {
   const notifs = dataQuery.data?.notifications ?? []
   const unread = dataQuery.data?.unread ?? 0
   const loading = dataQuery.isPending
-  const queryError = dataQuery.error as
-    | { response?: { data?: { detail?: string } }; message?: string }
-    | null
-  const error = queryError
-    ? queryError.response?.data?.detail || queryError.message || 'Failed to load'
-    : null
+  const qc = useQueryClient()
+  const action = useAction()
+  const error = action.error ?? (dataQuery.error ? errorMessage(dataQuery.error, 'Failed to load') : null)
 
   // Form state
   const [title, setTitle] = useState('')
@@ -109,6 +107,8 @@ export default function RemindersPage() {
   const [formError, setFormError] = useState<string | null>(null)
 
   async function load() {
+    // The unread dot in the header comes from its own query.
+    void qc.invalidateQueries({ queryKey: ['notifications'] })
     await dataQuery.refetch()
   }
 
@@ -138,27 +138,25 @@ export default function RemindersPage() {
       setMessage('')
       await load()
     } catch (e) {
-      const err = e as { response?: { data?: { detail?: unknown } } }
-      const d = err.response?.data?.detail
-      setFormError(typeof d === 'string' ? d : 'Could not create reminder.')
+      setFormError(errorMessage(e, 'Could not create reminder.'))
     } finally {
       setBusy(false)
     }
   }
 
   async function toggleActive(r: Reminder) {
-    await api.patch(`/reminders/${r.id}`, { is_active: !r.is_active })
+    await action.run(() => api.patch(`/reminders/${r.id}`, { is_active: !r.is_active }), 'That reminder could not be changed.')
     await load()
   }
 
   async function removeReminder(r: Reminder) {
     if (!window.confirm(`Delete "${r.title}"?`)) return
-    await api.delete(`/reminders/${r.id}`)
+    await action.run(() => api.delete(`/reminders/${r.id}`), 'That reminder could not be deleted.')
     await load()
   }
 
   async function markRead(n: Notification) {
-    await api.post(`/notifications/${n.id}/read`)
+    await action.run(() => api.post(`/notifications/${n.id}/read`), 'That notification could not be marked as read.')
     await load()
   }
 
@@ -191,6 +189,8 @@ export default function RemindersPage() {
             <div className="space-y-3">
               <input
                 className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
+                aria-label="Title"
+                maxLength={200}
                 placeholder="Title (e.g. Evening reflection)"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
@@ -204,8 +204,9 @@ export default function RemindersPage() {
               />
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-xs uppercase text-slate-500">Kind</label>
+                  <label htmlFor="reminders-kind" className="text-xs uppercase text-slate-500">Kind</label>
                   <select
+                    id="reminders-kind"
                     className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
                     value={kind}
                     onChange={(e) => setKind(e.target.value)}
@@ -218,10 +219,11 @@ export default function RemindersPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="text-xs uppercase text-slate-500">
+                  <label htmlFor="reminders-recurrence" className="text-xs uppercase text-slate-500">
                     Recurrence
                   </label>
                   <select
+                    id="reminders-recurrence"
                     className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
                     value={recurrence}
                     onChange={(e) => setRecurrence(e.target.value)}
@@ -237,17 +239,19 @@ export default function RemindersPage() {
 
               {recurrence === 'weekly' && (
                 <div>
-                  <label className="text-xs uppercase text-slate-500">
+                  <span id="reminders-weekdays" className="text-xs uppercase text-slate-500">
                     Weekdays
-                  </label>
-                  <div className="mt-1 flex gap-1">
+                  </span>
+                  <div role="group" aria-labelledby="reminders-weekdays" className="mt-1 flex flex-wrap gap-1">
                     {WEEKDAY_LABELS.map((lbl, i) => (
                       <button
                         key={i}
                         type="button"
                         onClick={() => toggleWeekday(i)}
+                        aria-label={WEEKDAY_FULL[i]}
+                        aria-pressed={weekdays.includes(i)}
                         className={
-                          'w-9 h-9 rounded-full text-sm border ' +
+                          'size-11 rounded-full text-sm border ' +
                           (weekdays.includes(i)
                             ? 'bg-indigo-600 text-white border-indigo-600'
                             : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700')
@@ -262,10 +266,11 @@ export default function RemindersPage() {
 
               {recurrence === 'once' && (
                 <div>
-                  <label className="text-xs uppercase text-slate-500">
+                  <label htmlFor="reminders-date" className="text-xs uppercase text-slate-500">
                     Date
                   </label>
                   <input
+                    id="reminders-date"
                     type="date"
                     className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
                     value={startDate}
@@ -276,8 +281,9 @@ export default function RemindersPage() {
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-xs uppercase text-slate-500">Time</label>
+                  <label htmlFor="reminders-time" className="text-xs uppercase text-slate-500">Time</label>
                   <input
+                    id="reminders-time"
                     type="time"
                     className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
                     value={timeOfDay}
@@ -285,10 +291,11 @@ export default function RemindersPage() {
                   />
                 </div>
                 <div>
-                  <label className="text-xs uppercase text-slate-500">
+                  <label htmlFor="reminders-timezone" className="text-xs uppercase text-slate-500">
                     Timezone
                   </label>
                   <input
+                    id="reminders-timezone"
                     className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
                     value={tz}
                     onChange={(e) => setTz(e.target.value)}
@@ -328,7 +335,7 @@ export default function RemindersPage() {
                     'rounded-lg border p-3 flex items-start justify-between gap-3 ' +
                     (r.is_active
                       ? 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 opacity-70')
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50')
                   }
                 >
                   <div className="flex-1 min-w-0">
@@ -339,6 +346,7 @@ export default function RemindersPage() {
                       </div>
                     )}
                     <div className="text-xs text-slate-500 mt-1">
+                      {!r.is_active && 'Paused · '}
                       {r.recurrence === 'weekly'
                         ? (r.weekdays ?? [])
                             .map((d) => WEEKDAY_FULL[d])
@@ -348,22 +356,22 @@ export default function RemindersPage() {
                           : 'Every day'}{' '}
                       · {r.time_of_day} {r.timezone}
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-1">
+                    <div className="text-xs text-slate-500 mt-1">
                       Next: {fmtWhen(r.next_fire_at)} · fired {r.fire_count}×
                     </div>
                   </div>
-                  <div className="flex flex-col gap-1 items-end">
+                  <div className="flex flex-col gap-2 items-end">
                     <button
                       onClick={() => void toggleActive(r)}
-                      className="text-[11px] uppercase rounded-full border border-slate-300 dark:border-slate-700 px-2 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      className="text-sm rounded-full border border-slate-300 dark:border-slate-700 px-4 hover:bg-slate-100 dark:hover:bg-slate-800"
                     >
-                      {r.is_active ? 'pause' : 'resume'}
+                      {r.is_active ? 'Pause' : 'Resume'}
                     </button>
                     <button
                       onClick={() => void removeReminder(r)}
-                      className="text-[11px] uppercase rounded-full border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-2 py-0.5 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                      className="text-sm rounded-full border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-4 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                     >
-                      delete
+                      Delete
                     </button>
                   </div>
                 </li>
@@ -378,7 +386,7 @@ export default function RemindersPage() {
               Notifications
             </h2>
             {unread > 0 && (
-              <span className="text-[10px] uppercase rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200 px-2 py-0.5">
+              <span className="text-xs uppercase rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200 px-2 py-0.5">
                 {unread} unread
               </span>
             )}
@@ -393,7 +401,7 @@ export default function RemindersPage() {
                   className={
                     'rounded-lg border p-3 ' +
                     (n.read_at
-                      ? 'border-slate-200 dark:border-slate-800 opacity-70'
+                      ? 'border-slate-200 dark:border-slate-800'
                       : 'border-indigo-300 dark:border-indigo-700 bg-indigo-50/40 dark:bg-indigo-950/20')
                   }
                 >
@@ -404,13 +412,13 @@ export default function RemindersPage() {
                     </div>
                   )}
                   <div className="flex items-center justify-between mt-1">
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-xs text-slate-500">
                       {fmtWhen(n.scheduled_for)}
                     </span>
                     {!n.read_at && (
                       <button
                         onClick={() => void markRead(n)}
-                        className="text-[11px] uppercase text-indigo-600 hover:underline"
+                        className="text-xs uppercase text-indigo-600 hover:underline"
                       >
                         mark read
                       </button>

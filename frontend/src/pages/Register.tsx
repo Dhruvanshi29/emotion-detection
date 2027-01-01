@@ -3,14 +3,18 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Link, useNavigate } from 'react-router-dom'
+import { errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
 
 const schema = z.object({
   email: z.string().email(),
   password: z.string().min(8, 'At least 8 characters'),
   display_name: z.string().max(80).optional(),
-  dob_year: z.number().int().min(1900).max(new Date().getFullYear() - 18),
-  age_confirmed: z.literal(true, { error: 'You must confirm you are 18 or older' }),
+  dob_year: z
+    .number('Enter the year you were born, like 1990')
+    .int('Enter the year you were born, like 1990')
+    .min(1900, 'Enter all four digits, like 1990')
+    .max(new Date().getFullYear() - 18, 'You must be at least 18 to use Saaya'),
 })
 type Form = z.infer<typeof schema>
 
@@ -38,39 +42,10 @@ export default function RegisterPage() {
             await doRegister(data.email, data.password, data.display_name, data.dob_year)
             nav('/onboarding', { replace: true })
           } catch (e: unknown) {
-            const msg =
-              (e as { response?: { data?: { detail?: string } } }).response
-                ?.data?.detail ?? 'Registration failed'
-            setErr(msg)
+            setErr(errorMessage(e, 'Registration failed'))
           }
         })}
       >
-        <div>
-          <label htmlFor="register-name" className="block text-sm mb-1">Display name (optional)</label>
-          <input
-            id="register-name"
-            type="text"
-            className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
-            {...register('display_name')}
-          />
-        </div>
-        <div>
-          <label htmlFor="register-birth-year" className="block text-sm mb-1">Birth year</label>
-          <input
-            id="register-birth-year"
-            type="number"
-            inputMode="numeric"
-            autoComplete="bday-year"
-            className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
-            {...register('dob_year', { valueAsNumber: true })}
-          />
-          {errors.dob_year && <p className="text-sm text-red-600 mt-1">You must be at least 18 to use Saaya.</p>}
-        </div>
-        <label className="flex items-start gap-2 rounded-lg bg-slate-50 dark:bg-slate-800 p-3">
-          <input type="checkbox" className="mt-1" {...register('age_confirmed')} />
-          <span className="text-sm">I confirm that I am 18 or older and understand Saaya is not emergency or medical care.</span>
-        </label>
-        {errors.age_confirmed && <p className="text-sm text-red-600">{errors.age_confirmed.message}</p>}
         <div>
           <label htmlFor="register-email" className="block text-sm mb-1">Email</label>
           <input
@@ -99,6 +74,27 @@ export default function RegisterPage() {
             </p>
           )}
         </div>
+        <div>
+          <label htmlFor="register-birth-year" className="block text-sm mb-1">Birth year</label>
+          <input
+            id="register-birth-year"
+            type="number"
+            inputMode="numeric"
+            autoComplete="bday-year"
+            className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
+            {...register('dob_year', { valueAsNumber: true })}
+          />
+          {errors.dob_year && <p className="text-sm text-red-600 mt-1">{errors.dob_year.message}</p>}
+        </div>
+        <div>
+          <label htmlFor="register-name" className="block text-sm mb-1">Display name (optional)</label>
+          <input
+            id="register-name"
+            type="text"
+            className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
+            {...register('display_name')}
+          />
+        </div>
         {err && <p className="text-sm text-red-600">{err}</p>}
         <button
           type="submit"
@@ -107,6 +103,9 @@ export default function RegisterPage() {
         >
           {isSubmitting ? 'Preparing your space…' : 'Create my private space'}
         </button>
+        <p className="text-sm text-slate-500">
+          By continuing you confirm that you are 18 or older and understand that Saaya is not emergency or medical care.
+        </p>
       </form>
       <p className="text-sm text-slate-500 mt-6 text-center">
         Already a member?{' '}

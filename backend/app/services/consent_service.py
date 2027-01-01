@@ -14,11 +14,15 @@ from app.models.audit import ConsentEvent
 from app.models.user import UserPreferences
 
 # Prefs columns that mirror a subset of ConsentEvent.kind values.
-_KIND_TO_PREFS_ATTR = {
+KIND_TO_PREFS_ATTR = {
     "mic": "mic_consent",
     "camera": "camera_consent",
     "memory": "memory_enabled",
 }
+
+
+def ledger_entry(user_id: str, kind: str, granted: bool, source: str) -> ConsentEvent:
+    return ConsentEvent(user_id=user_id, kind=kind, granted=granted, source=source)
 
 
 async def set_consent(
@@ -38,7 +42,7 @@ async def set_consent(
         notes=notes,
     )
     db.add(evt)
-    attr = _KIND_TO_PREFS_ATTR.get(kind)
+    attr = KIND_TO_PREFS_ATTR.get(kind)
     if attr is not None:
         prefs = (
             await db.execute(

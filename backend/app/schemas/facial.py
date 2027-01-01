@@ -99,7 +99,8 @@ def dominant_and_sentiment(scores: Dict[str, float]) -> tuple[str, str, float]:
     conf = float(scores[dom])
     if dom in ("joy",):
         sent = "positive"
-    elif dom == "neutral":
+    elif dom in ("neutral", "surprise"):
+        # Surprise has no inherent valence; calling it negative skewed trends.
         sent = "neutral"
     else:
         sent = "negative"

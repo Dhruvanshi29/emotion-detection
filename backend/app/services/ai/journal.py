@@ -7,15 +7,15 @@ LLM is unavailable or returns unparseable output.
 """
 from __future__ import annotations
 
-import json
 import logging
-import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Protocol
 
 from app.services.ai.llm import ChatMessage, LLMProviderError
 from app.services.ai.llm.router import LLMRouter
-from app.services.emotion.text import _lexicon_analyze  # type: ignore[attr-defined]
+from app.services.ai.system_prompts import SAFE_HIGH_RISK_REPLY
+from app.services.emotion.text import _extract_json, _lexicon_analyze
+from app.services.safety import classify
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +88,21 @@ class LLMJournalReflector:
         if not content:
             return _fallback_reflection("", mood)
 
+        # Same rule as chat: urgent risk is answered by fixed safety copy and
+        # never by a model or a cheerful template.
+        if classify(content).level == "high":
+            return JournalReflection(
+                summary=SAFE_HIGH_RISK_REPLY,
+                reflection_prompt="Is there someone you trust who could be with you right now?",
+                themes=[],
+                key_feelings=[],
+                dominant_emotion=None,
+                sentiment="negative",
+                confidence=None,
+                provider="safety",
+                model="rules-v1",
+            )
+
         user_block = _format_entry(title=title, content=content, mood=mood)
         prompt = [
             ChatMessage(role="system", content=_SYSTEM_PROMPT),
@@ -108,10 +123,7 @@ class LLMJournalReflector:
             logger.warning(
                 "journal.llm returned unparseable text: %r", resp.text[:200]
             )
-            fb = _fallback_reflection(content, mood)
-            fb.provider = resp.provider
-            fb.model = resp.model
-            return fb
+            return _fallback_reflection(content, mood)
 
         return _coerce_reflection(parsed, provider=resp.provider, model=resp.model)
 
@@ -125,23 +137,6 @@ def _format_entry(*, title: Optional[str], content: str, mood: Optional[int]) ->
     parts.append("Entry:")
     parts.append(content[:8000])
     return "\n".join(parts)
-
-
-def _extract_json(text: str) -> Optional[dict]:
-    text = text.strip()
-    if not text:
-        return None
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    m = re.search(r"\{.*\}", text, re.DOTALL)
-    if not m:
-        return None
-    try:
-        return json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return None
 
 
 _EMOTIONS = ("joy", "sadness", "anger", "fear", "surprise", "disgust", "neutral")

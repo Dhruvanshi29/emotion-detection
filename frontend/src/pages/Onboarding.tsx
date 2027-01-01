@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { useAction } from '../lib/useAction'
 
 const GOALS = [
   ['reduce_stress', 'Feel less overwhelmed'],
@@ -18,12 +19,13 @@ export default function OnboardingPage() {
   const [goals, setGoals] = useState<string[]>([])
   const [mic, setMic] = useState(false)
   const [camera, setCamera] = useState(false)
-  const [memory, setMemory] = useState(true)
+  const [memory, setMemory] = useState(false)
   const [busy, setBusy] = useState(false)
+  const { error, run } = useAction()
 
   async function finish() {
     setBusy(true)
-    try {
+    const saved = await run(async () => {
       await api.patch('/users/me', {
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
         age_confirmed: true,
@@ -33,10 +35,9 @@ export default function OnboardingPage() {
       })
       await Promise.all(goals.map((kind) => api.post('/wellness/goals', { kind }).catch(() => undefined)))
       await refreshMe()
-      navigate('/dashboard', { replace: true })
-    } finally {
-      setBusy(false)
-    }
+    }, 'Your choices could not be saved. Please try again.')
+    setBusy(false)
+    if (saved) navigate('/dashboard', { replace: true })
   }
 
   return (
@@ -65,7 +66,8 @@ export default function OnboardingPage() {
           <p className="text-sm text-slate-500">These optional permissions are off unless you choose them.</p>
           <label className="flex items-start gap-3 rounded-lg bg-slate-50 dark:bg-slate-800 p-4"><input type="checkbox" checked={memory} onChange={(e) => setMemory(e.target.checked)} /><span><strong className="block text-sm">Helpful memory</strong><small className="text-slate-500">Remember details you intentionally share so conversations feel connected.</small></span></label>
           <label className="flex items-start gap-3 rounded-lg bg-slate-50 dark:bg-slate-800 p-4"><input type="checkbox" checked={mic} onChange={(e) => setMic(e.target.checked)} /><span><strong className="block text-sm">Voice check-ins</strong><small className="text-slate-500">Allow microphone access only when you start a voice check-in.</small></span></label>
-          <label className="flex items-start gap-3 rounded-lg bg-slate-50 dark:bg-slate-800 p-4"><input type="checkbox" checked={camera} onChange={(e) => setCamera(e.target.checked)} /><span><strong className="block text-sm">Face check-ins</strong><small className="text-slate-500">Process coarse signals in your browser; raw video is not uploaded.</small></span></label>
+          <label className="flex items-start gap-3 rounded-lg bg-slate-50 dark:bg-slate-800 p-4"><input type="checkbox" checked={camera} onChange={(e) => setCamera(e.target.checked)} /><span><strong className="block text-sm">Face check-ins</strong><small className="text-slate-500">Your expression is read live in your browser; video is never uploaded.</small></span></label>
+          {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
           <div className="flex gap-3 pt-2"><button type="button" className="rounded-md border border-slate-300 px-4 py-2" onClick={() => setStep(0)}>Back</button><button type="button" disabled={busy} className="rounded-md bg-indigo-600 text-white px-5 py-2 disabled:opacity-50" onClick={() => void finish()}>{busy ? 'Preparing your space…' : 'Enter my space'}</button></div>
         </section>
       )}

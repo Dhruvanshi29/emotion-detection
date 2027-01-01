@@ -36,9 +36,11 @@ async def _run_payload(db: AsyncSession, row: TaskJob) -> None:
     payload = dict(row.payload or {})
     analyzer = LLMEmotionAnalyzer(get_llm_router())
     if row.kind == "chat_emotion":
-        from app.services import emotion_service
+        from app.services import chat_service, emotion_service
 
         result = await analyzer.analyze(str(payload["text"]))
+        if not await chat_service.message_exists(db, str(payload["message_id"])):
+            return
         await emotion_service.persist_result(
             db,
             user_id=str(payload["user_id"]),
@@ -58,13 +60,20 @@ async def _run_payload(db: AsyncSession, row: TaskJob) -> None:
             content=str(payload["content"]),
             mood=payload.get("mood"),
         )
+        emotion = await analyzer.analyze(str(payload["content"]))
+        if not await journal_service.is_current(
+            db,
+            user_id=str(payload["user_id"]),
+            entry_id=str(payload["entry_id"]),
+            content=str(payload["content"]),
+        ):
+            return
         await journal_service.persist_reflection(
             db,
             user_id=str(payload["user_id"]),
             entry_id=str(payload["entry_id"]),
             reflection=reflection,
         )
-        emotion = await analyzer.analyze(str(payload["content"]))
         await emotion_service.persist_result(
             db,
             user_id=str(payload["user_id"]),
@@ -107,7 +116,11 @@ async def process_pending(db: AsyncSession, *, limit: int = 10) -> int:
     await db.commit()
 
     completed = 0
-    for row in rows:
+    for job_id in [row.id for row in rows]:
+        # Re-read per job: the rollback below expires every loaded row.
+        row = await db.get(TaskJob, job_id)
+        if row is None:
+            continue
         try:
             await _run_payload(db, row)
             row.status = "completed"
@@ -115,11 +128,16 @@ async def process_pending(db: AsyncSession, *, limit: int = 10) -> int:
             row.last_error = None
             completed += 1
         except Exception as exc:  # noqa: BLE001
+            # A failed statement poisons the session; without this one bad job
+            # aborted the batch and left the others stuck as "running".
+            await db.rollback()
+            row = await db.get(TaskJob, job_id, populate_existing=True)
+            if row is None:
+                continue
             log.warning("task %s failed on attempt %d (%s)", row.id, row.attempts, type(exc).__name__)
             row.status = "failed" if row.attempts >= 5 else "queued"
             row.available_at = _now() + timedelta(minutes=min(30, 2 ** row.attempts))
             row.last_error = f"{type(exc).__name__}: {str(exc)[:500]}"
-        finally:
-            row.locked_at = None
-            await db.commit()
+        row.locked_at = None
+        await db.commit()
     return completed

@@ -1,28 +1,25 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { api } from '../lib/api'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import AllowButton from '../components/AllowButton'
+import EmotionBars from '../components/EmotionBars'
+import { api, errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { EMOTION_EMOJI } from '../lib/emotions'
+import { mediaErrorMessage } from '../lib/media'
+import { analyzeVoiceFrame, summarizeVoice, toWav, type VoiceFrame } from '../lib/voice'
 
 type VoiceAnalyzeResponse = {
-  voice_analysis_id: string
-  emotion_event_id: string | null
   transcript: string
   language: string | null
   duration_seconds: number | null
   word_count: number | null
   speech_rate_wpm: number | null
   features_available: boolean
-  energy_rms: number | null
   pause_ratio: number | null
-  stt_provider: string | null
-  stt_model: string | null
   dominant_emotion: string | null
   sentiment: string | null
-  confidence: number | null
   scores: Record<string, number>
   signals: string[]
-  emotion_provider: string | null
-  emotion_model: string | null
 }
 
 type VoiceHistory = {
@@ -33,197 +30,185 @@ type VoiceHistory = {
   created_at: string
 }
 
-const EMOJI: Record<string, string> = {
-  joy: '😊',
-  sadness: '😢',
-  anger: '😠',
-  fear: '😨',
-  surprise: '😮',
-  disgust: '🤢',
-  neutral: '😐',
+/** Everything one recording owns, so a late async step can tell it was stopped. */
+type Session = {
+  stopped: boolean
+  stream: MediaStream | null
+  recorder: MediaRecorder | null
+  audio: AudioContext | null
+  timer: number | undefined
+  chunks: Blob[]
 }
 
-function fmt(n: number | null | undefined, digits = 2): string {
-  if (n === null || n === undefined || Number.isNaN(n)) return '—'
-  return n.toFixed(digits)
+const TICK_MS = 60
+const BAR_COUNT = 80
+/** About twenty seconds: recent enough to be "now", long enough to be steady. */
+const SUMMARY_FRAMES = 330
+const MAX_SECONDS = 300
+
+function clock(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+/** Loudness as people hear it: half height at normal speech, not a sliver. */
+function barHeight(rms: number): number {
+  if (rms < 0.001) return 0
+  return Math.max(0, Math.min(1, (20 * Math.log10(rms) + 60) / 50))
+}
+
+function describe(frames: VoiceFrame[]): { label: string; value: string }[] {
+  const { pauseRatio, pitch, variation } = summarizeVoice(frames)
+  return [
+    { label: 'Pitch', value: pitch ? `${Math.round(pitch)} Hz` : 'Listening…' },
+    {
+      label: 'Melody',
+      value: variation === null ? 'Listening…' : variation < 3 ? 'Even' : variation < 8 ? 'Varied' : 'Very varied',
+    },
+    { label: 'Pauses', value: pauseRatio === null ? 'Listening…' : `${Math.round(pauseRatio * 100)}% of the time` },
+  ]
 }
 
 export default function VoicePage() {
   const { user } = useAuth()
-  const [recording, setRecording] = useState(false)
-  const [analyzing, setAnalyzing] = useState(false)
+  const qc = useQueryClient()
+  const [phase, setPhase] = useState<'idle' | 'starting' | 'recording' | 'analyzing'>('idle')
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<VoiceAnalyzeResponse | null>(null)
-  const [level, setLevel] = useState(0)
   const [elapsed, setElapsed] = useState(0)
-  const [history, setHistory] = useState<VoiceHistory[]>([])
+  const [frames, setFrames] = useState<VoiceFrame[]>([])
 
-  const recRef = useRef<MediaRecorder | null>(null)
-  const chunksRef = useRef<Blob[]>([])
-  const streamRef = useRef<MediaStream | null>(null)
-  const audioCtxRef = useRef<AudioContext | null>(null)
-  const analyserRef = useRef<AnalyserNode | null>(null)
-  const rafRef = useRef<number | null>(null)
-  const startedAtRef = useRef<number>(0)
-  const timerRef = useRef<number | null>(null)
-
+  const sessionRef = useRef<Session | null>(null)
   const consent = user?.preferences.mic_consent === true
 
-  useEffect(() => {
-    return () => stopEverything()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const history = useQuery({
+    queryKey: ['emotion', 'voice', 'history'],
+    enabled: consent,
+    queryFn: async () => (await api.get<VoiceHistory[]>('/emotion/voice?limit=8')).data,
+  })
+  const providers = useQuery({
+    queryKey: ['stt-providers'],
+    enabled: consent,
+    staleTime: Infinity,
+    queryFn: async () => (await api.get<{ available: string[] }>('/emotion/stt-providers')).data,
+  })
+  const canTranscribe = providers.data?.available.length !== 0
+
+  const release = useCallback(() => {
+    const session = sessionRef.current
+    sessionRef.current = null
+    if (!session) return null
+    session.stopped = true
+    window.clearInterval(session.timer)
+    session.stream?.getTracks().forEach((t) => t.stop())
+    void session.audio?.close().catch(() => {})
+    return session
   }, [])
 
+  // Leaving the page, or turning consent off, discards the recording.
   useEffect(() => {
-    if (consent) void api.get<VoiceHistory[]>('/emotion/voice?limit=8').then((r) => setHistory(r.data)).catch(() => {})
-  }, [consent, result])
+    if (!consent) release()
+    return () => void release()
+  }, [consent, release])
 
-  function stopEverything() {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current)
-      rafRef.current = null
-    }
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-    try {
-      recRef.current?.stop()
-    } catch {
-      /* ignore */
-    }
-    recRef.current = null
-    streamRef.current?.getTracks().forEach((t) => t.stop())
-    streamRef.current = null
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {})
-      audioCtxRef.current = null
-    }
-    analyserRef.current = null
+  function endWith(message: string | null) {
+    release()
+    setPhase('idle')
+    setFrames([])
+    setError(message)
   }
 
-  async function startRecording() {
+  async function start() {
+    const session: Session = { stopped: false, stream: null, recorder: null, audio: null, timer: undefined, chunks: [] }
+    sessionRef.current = session
     setError(null)
     setResult(null)
+    setFrames([])
+    setElapsed(0)
+    setPhase('starting')
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      streamRef.current = stream
-
-      const mime =
-        MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : MediaRecorder.isTypeSupported('audio/webm')
-            ? 'audio/webm'
-            : ''
-
-      const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
-      chunksRef.current = []
-      rec.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) chunksRef.current.push(e.data)
-      }
-      rec.onstop = () => {
-        void handleStopped(rec.mimeType || 'audio/webm')
-      }
-      rec.start()
-      recRef.current = rec
-
-      // Level meter via AudioContext.
-      const AC: typeof AudioContext =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext
-      const ctx = new AC()
-      audioCtxRef.current = ctx
-      const src = ctx.createMediaStreamSource(stream)
-      const analyser = ctx.createAnalyser()
-      analyser.fftSize = 256
-      src.connect(analyser)
-      analyserRef.current = analyser
-
-      const buf = new Uint8Array(analyser.frequencyBinCount)
-      const loop = () => {
-        if (!analyserRef.current) return
-        analyserRef.current.getByteTimeDomainData(buf)
-        let sum = 0
-        for (let i = 0; i < buf.length; i++) {
-          const v = (buf[i] - 128) / 128
-          sum += v * v
-        }
-        const rms = Math.sqrt(sum / buf.length)
-        setLevel(Math.min(1, rms * 3))
-        rafRef.current = requestAnimationFrame(loop)
-      }
-      rafRef.current = requestAnimationFrame(loop)
-
-      startedAtRef.current = Date.now()
-      setElapsed(0)
-      timerRef.current = window.setInterval(() => {
-        setElapsed(Math.floor((Date.now() - startedAtRef.current) / 1000))
-      }, 250)
-      setRecording(true)
+      session.stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch (e) {
-      setError(
-        e instanceof Error
-          ? `Microphone unavailable: ${e.message}`
-          : 'Microphone unavailable',
-      )
-    }
-  }
-
-  function stopRecording() {
-    if (!recRef.current) return
-    setRecording(false)
-    try {
-      recRef.current.stop()
-    } catch {
-      /* ignore */
-    }
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current)
-      rafRef.current = null
-    }
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-    setLevel(0)
-    streamRef.current?.getTracks().forEach((t) => t.stop())
-    streamRef.current = null
-  }
-
-  async function handleStopped(mimeType: string) {
-    const blob = new Blob(chunksRef.current, { type: mimeType })
-    chunksRef.current = []
-    if (blob.size === 0) {
-      setError('No audio captured.')
+      if (!session.stopped) endWith(mediaErrorMessage(e, 'microphone'))
       return
     }
-    const ext =
-      mimeType.includes('wav')
-        ? 'wav'
-        : mimeType.includes('ogg')
-          ? 'ogg'
-          : mimeType.includes('mp4') || mimeType.includes('m4a')
-            ? 'm4a'
-            : 'webm'
-    const form = new FormData()
-    form.append('file', blob, `recording.${ext}`)
-    form.append('source', 'adhoc')
+    if (session.stopped) {
+      // They left while the prompt was open: do not leave the microphone on.
+      session.stream.getTracks().forEach((t) => t.stop())
+      return
+    }
 
-    setAnalyzing(true)
-    setError(null)
     try {
-      const r = await api.post<VoiceAnalyzeResponse>('/emotion/audio', form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
+      session.stream.getAudioTracks()[0]?.addEventListener('ended', () => {
+        if (!session.stopped) endWith('The microphone stopped. Nothing was sent.')
       })
+      if (canTranscribe) {
+        const recorder = new MediaRecorder(session.stream)
+        recorder.ondataavailable = (e) => {
+          if (e.data.size > 0) session.chunks.push(e.data)
+        }
+        recorder.start()
+        session.recorder = recorder
+      }
+
+      const audio = new AudioContext()
+      session.audio = audio
+      // Browsers may start it paused, which would show a silent meter.
+      void audio.resume().catch(() => {})
+      const analyser = audio.createAnalyser()
+      analyser.fftSize = 2048
+      audio.createMediaStreamSource(session.stream).connect(analyser)
+      const samples = new Float32Array(analyser.fftSize)
+      const startedAt = performance.now()
+
+      session.timer = window.setInterval(() => {
+        analyser.getFloatTimeDomainData(samples)
+        const frame = analyzeVoiceFrame(samples, audio.sampleRate)
+        setFrames((all) => [...all, frame].slice(-SUMMARY_FRAMES))
+        const seconds = Math.floor((performance.now() - startedAt) / 1000)
+        setElapsed(seconds)
+        if (seconds >= MAX_SECONDS) void finish()
+      }, TICK_MS)
+      setPhase('recording')
+    } catch {
+      endWith('This browser could not start a recording.')
+    }
+  }
+
+  async function finish() {
+    const session = sessionRef.current
+    const recorder = session?.recorder
+    if (!session || !recorder) {
+      endWith(null)
+      return
+    }
+    // The last audio is only handed over once the recorder has stopped.
+    const stopped = new Promise((resolve) => recorder.addEventListener('stop', resolve, { once: true }))
+    if (recorder.state !== 'inactive') recorder.stop()
+    else recorder.dispatchEvent(new Event('stop'))
+    setPhase('analyzing')
+    await stopped
+    if (session.stopped) return // Left the page meanwhile.
+    release()
+
+    const recording = new Blob(session.chunks, { type: recorder.mimeType })
+    if (recording.size === 0) {
+      endWith('No sound was captured. Check your microphone and try again.')
+      return
+    }
+    try {
+      const upload = await toWav(recording)
+      const form = new FormData()
+      form.append('file', upload, upload.type.includes('wav') ? 'recording.wav' : 'recording')
+      form.append('source', 'adhoc')
+      const r = await api.post<VoiceAnalyzeResponse>('/emotion/audio', form)
       setResult(r.data)
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } }; message?: string }
-      setError(
-        err.response?.data?.detail || err.message || 'Failed to analyze audio.',
-      )
+      void qc.invalidateQueries({ queryKey: ['emotion'] })
+      void qc.invalidateQueries({ queryKey: ['dashboard'] })
+    } catch (e) {
+      setError(errorMessage(e, 'Your recording could not be understood. Please try again.'))
     } finally {
-      setAnalyzing(false)
+      setPhase('idle')
+      setFrames([])
     }
   }
 
@@ -233,23 +218,18 @@ export default function VoicePage() {
         <h1 className="text-2xl font-semibold mb-3">Speak only if it feels comfortable</h1>
         <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-5 text-sm">
           <p className="mb-3">
-            Voice analysis is opt-in. Enable <strong>microphone consent</strong>{' '}
-            in your profile to record a short voice note. We derive tentative
-            signals (like tone, energy, pauses) from what you say — we never
-            store the raw audio.
+            The voice check-in is off until you turn on <strong>microphone consent</strong>.
+            You see the sound of your voice live on this device. When you finish,
+            the recording is sent once to be written down, and is never stored.
           </p>
-          <Link
-            to="/profile"
-            className="inline-block rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700"
-          >
-            Manage consent in Profile
-          </Link>
+          <AllowButton kind="mic" />
         </div>
       </div>
     )
   }
 
-  const emoji = result?.dominant_emotion ? EMOJI[result.dominant_emotion] ?? '💬' : null
+  const recording = phase === 'recording'
+  const bars = frames.slice(-BAR_COUNT)
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-8">
@@ -259,55 +239,69 @@ export default function VoicePage() {
         signals, not a diagnosis, and raw audio is never stored.
       </p>
 
+      {!canTranscribe && (
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-800 dark:bg-amber-950/40">
+          Writing down what you say is not set up on this server, so nothing is
+          sent or saved. You can still see your voice live.
+        </div>
+      )}
+
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 mb-6">
-        <div className="flex items-center gap-4">
-          {!recording ? (
-            <button
-              onClick={startRecording}
-              disabled={analyzing}
-              className="rounded-full bg-rose-600 text-white w-14 h-14 flex items-center justify-center text-2xl hover:bg-rose-700 disabled:opacity-50"
-              aria-label="Start recording"
-            >
-              ●
-            </button>
+        <div className="flex h-20 items-center gap-px" aria-hidden="true">
+          {Array.from({ length: BAR_COUNT }, (_, i) => {
+            const frame = bars[i - (BAR_COUNT - bars.length)]
+            return (
+              <div
+                key={i}
+                className="flex-1 rounded-full bg-indigo-500"
+                style={{ height: `${Math.max(3, barHeight(frame?.rms ?? 0) * 100)}%`, opacity: frame ? 1 : 0.25 }}
+              />
+            )
+          })}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          {recording ? (
+            <>
+              <button
+                onClick={() => void finish()}
+                className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700"
+              >
+                {canTranscribe ? 'Finish & reflect' : 'Stop'}
+              </button>
+              {canTranscribe && (
+                <button
+                  onClick={() => endWith(null)}
+                  className="rounded-md border border-slate-300 dark:border-slate-700 px-4 py-2 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Discard
+                </button>
+              )}
+            </>
           ) : (
             <button
-              onClick={stopRecording}
-              className="rounded-full bg-slate-700 text-white w-14 h-14 flex items-center justify-center text-2xl hover:bg-slate-800"
-              aria-label="Stop recording"
+              onClick={() => void start()}
+              disabled={phase !== 'idle' || providers.isPending}
+              className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700 disabled:opacity-50"
             >
-              ■
+              {phase === 'starting' ? 'Starting…' : phase === 'analyzing' ? 'Reflecting…' : 'Start speaking'}
             </button>
           )}
-          <div className="flex-1">
-            <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-              <div
-                className="h-full bg-rose-500 transition-[width] duration-100"
-                style={{ width: `${Math.round(level * 100)}%` }}
-              />
-            </div>
-            <div className="mt-1 text-xs text-slate-500 flex justify-between">
-              <span>
-                {recording
-                  ? 'Recording…'
-                  : analyzing
-                    ? 'Analyzing…'
-                    : 'Ready'}
-              </span>
-              <span>
-                {recording || elapsed > 0
-                  ? `${String(Math.floor(elapsed / 60)).padStart(2, '0')}:${String(
-                      elapsed % 60,
-                    ).padStart(2, '0')}`
-                  : ''}
-              </span>
-            </div>
-          </div>
+          <span className="text-sm tabular-nums text-slate-500" role="status">
+            {phase === 'analyzing' ? 'Writing down what you said…' : ''}
+          </span>
+          {recording && <span className="ml-auto text-sm tabular-nums text-slate-500">Live · {clock(elapsed)}</span>}
         </div>
+
+        {recording && (
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {describe(frames).map((s) => <Stat key={s.label} label={s.label} value={s.value} />)}
+          </div>
+        )}
       </div>
 
       {error && (
-        <div className="mb-4 rounded-md border border-rose-300 bg-rose-50 dark:bg-rose-950/30 dark:border-rose-800 p-3 text-sm text-rose-800 dark:text-rose-200">
+        <div role="alert" className="mb-4 rounded-md border border-rose-300 bg-rose-50 dark:bg-rose-950/30 dark:border-rose-800 p-3 text-sm text-rose-800 dark:text-rose-200">
           {error}
         </div>
       )}
@@ -315,94 +309,68 @@ export default function VoicePage() {
       {result && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
           <div className="flex items-center gap-3">
-            <div className="text-4xl">{emoji}</div>
+            <div className="text-4xl" aria-hidden="true">{EMOTION_EMOJI[result.dominant_emotion ?? ''] ?? '💬'}</div>
             <div>
-              <div className="font-semibold capitalize">
-                {result.dominant_emotion || 'unknown'}{' '}
-                <span className="text-sm text-slate-500 font-normal">
-                  · {result.sentiment || '—'}
-                </span>
-              </div>
-              <div className="text-xs text-slate-500">
-                confidence {fmt(result.confidence, 2)}
-              </div>
+              <div className="text-xs text-slate-500">Your words lean towards</div>
+              <div className="font-semibold capitalize">{result.dominant_emotion ?? 'Not clear'}</div>
             </div>
           </div>
 
           <div>
-            <div className="text-xs uppercase text-slate-500 mb-1">
-              Transcript
-            </div>
+            <div className="text-xs text-slate-500 mb-1">What we heard</div>
             <blockquote className="italic border-l-4 border-slate-300 dark:border-slate-700 pl-3 text-sm">
-              {result.transcript || <span className="text-slate-500">—</span>}
+              {result.transcript || 'No words were recognized.'}
             </blockquote>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
-            <Stat label="Duration" value={result.duration_seconds ? `${fmt(result.duration_seconds, 1)}s` : '—'} />
+          {result.dominant_emotion && <EmotionBars scores={result.scores} />}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+            <Stat label="Length" value={result.duration_seconds ? clock(Math.round(result.duration_seconds)) : '—'} />
             <Stat label="Words" value={result.word_count ?? '—'} />
-            <Stat label="Rate (wpm)" value={fmt(result.speech_rate_wpm, 0)} />
+            <Stat label="Words a minute" value={result.speech_rate_wpm ? Math.round(result.speech_rate_wpm) : '—'} />
             <Stat
-              label="Energy (RMS)"
-              value={result.features_available ? fmt(result.energy_rms, 3) : 'n/a'}
+              label="Pauses"
+              value={result.features_available && result.pause_ratio !== null ? `${Math.round(result.pause_ratio * 100)}%` : '—'}
             />
-            <Stat
-              label="Pause ratio"
-              value={
-                result.features_available && result.pause_ratio !== null
-                  ? fmt(result.pause_ratio, 2)
-                  : 'n/a'
-              }
-            />
-            <Stat label="Language" value={result.language || '—'} />
           </div>
 
           {result.signals.length > 0 && (
-            <div>
-              <div className="text-xs uppercase text-slate-500 mb-1">
-                Signals
-              </div>
-              <ul className="list-disc pl-5 text-sm space-y-1">
-                {result.signals.map((s, i) => (
-                  <li key={i}>{s}</li>
-                ))}
-              </ul>
-            </div>
+            <ul className="list-disc pl-5 text-sm space-y-1">
+              {result.signals.map((s, i) => <li key={i}>{s}</li>)}
+            </ul>
           )}
-
-          <div className="text-xs text-slate-500">
-            STT via{' '}
-            <span className="font-mono">
-              {result.stt_provider}
-              {result.stt_model ? `/${result.stt_model}` : ''}
-            </span>
-            {' · '}
-            emotion via{' '}
-            <span className="font-mono">
-              {result.emotion_provider}
-              {result.emotion_model ? `/${result.emotion_model}` : ''}
-            </span>
-          </div>
         </div>
       )}
+
       <section className="mt-8">
         <h2 className="font-semibold">Recent voice moments</h2>
-        <p className="mt-1 text-sm text-slate-500">Raw recordings are never saved. You can revisit only the private transcript and derived details.</p>
+        <p className="mt-1 text-sm text-slate-500">Recordings are never saved. You can revisit only the private transcript and derived details.</p>
         <div className="mt-3 space-y-2">
-          {history.length === 0 && <p className="text-sm italic text-slate-500">No earlier voice check-ins.</p>}
-          {history.map((item) => <article key={item.id} className="rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-slate-800 dark:bg-slate-900"><p className="line-clamp-2">{item.transcript}</p><small className="mt-1 block text-slate-500">{new Date(item.created_at).toLocaleString()} · {item.duration_seconds ? `${item.duration_seconds.toFixed(0)}s` : 'duration unavailable'} · {item.speech_rate_wpm ? `${item.speech_rate_wpm.toFixed(0)} wpm` : 'rate unavailable'}</small></article>)}
+          {history.isError && <p className="text-sm text-red-600">Your earlier check-ins could not be loaded.</p>}
+          {history.data?.length === 0 && <p className="text-sm italic text-slate-500">No earlier voice check-ins.</p>}
+          {history.data?.map((item) => (
+            <article key={item.id} className="rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-slate-800 dark:bg-slate-900">
+              <p className="line-clamp-2">{item.transcript}</p>
+              <small className="mt-1 block text-slate-500">
+                {[
+                  new Date(item.created_at).toLocaleString(),
+                  item.duration_seconds && clock(Math.round(item.duration_seconds)),
+                  item.speech_rate_wpm && `${Math.round(item.speech_rate_wpm)} words a minute`,
+                ].filter(Boolean).join(' · ')}
+              </small>
+            </article>
+          ))}
         </div>
       </section>
     </div>
   )
 }
 
-function Stat({ label, value }: { label: string; value: React.ReactNode }) {
+function Stat({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="rounded-md border border-slate-200 dark:border-slate-800 px-3 py-2">
-      <div className="text-[10px] uppercase tracking-wide text-slate-500">
-        {label}
-      </div>
+      <div className="text-xs text-slate-500">{label}</div>
       <div className="text-sm font-medium">{value}</div>
     </div>
   )

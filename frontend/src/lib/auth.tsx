@@ -12,9 +12,13 @@ import {
   clearTokens,
   getAccessToken,
   getCsrfToken,
+  onSessionExpired,
+  refreshSession,
   setAccessToken,
   setCsrfToken,
 } from './api'
+import { clearDrafts } from './draft'
+import { useQueryClient } from '@tanstack/react-query'
 import { getGoogleIdentityToken } from './googleAuth'
 
 export type UserProfile = {
@@ -60,6 +64,13 @@ const AuthContext = createContext<AuthState | null>(null)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserRead | null>(null)
   const [loading, setLoading] = useState(true)
+  const queryClient = useQueryClient()
+  const userId = user?.id
+
+  // Cached journals and chats belong to one person; drop them when they leave.
+  useEffect(() => {
+    if (userId) return () => queryClient.clear()
+  }, [userId, queryClient])
 
   const refreshMe = useCallback(async () => {
     if (!getAccessToken()) {
@@ -76,19 +87,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     ;(async () => {
-      if (!getAccessToken() && getCsrfToken()) {
-        try {
-          const r = await api.post('/auth/browser/refresh')
-          setAccessToken(r.data.access_token)
-          setCsrfToken(r.data.csrf_token)
-        } catch {
-          clearTokens()
-        }
-      }
+      if (!getAccessToken() && getCsrfToken()) await refreshSession()
       await refreshMe()
       setLoading(false)
     })()
   }, [refreshMe])
+
+  // Without this, an expired session left the app on screen with every request
+  // failing until the person reloaded.
+  useEffect(() => {
+    onSessionExpired(() => setUser(null))
+    return () => onSessionExpired(() => {})
+  }, [])
 
   const login = useCallback(
     async (email: string, password: string, mfaCode?: string) => {
@@ -140,10 +150,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     try {
       await api.post('/auth/browser/logout')
-    } finally {
-      clearTokens()
-      setUser(null)
+    } catch {
+      // Already signed out, account deleted, or offline: still sign out here.
     }
+    clearTokens()
+    clearDrafts()
+    setUser(null)
   }, [])
 
   const logoutAll = useCallback(async () => {
@@ -154,6 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Even if the call fails (already invalidated, etc.), still clear locally.
     }
     clearTokens()
+    clearDrafts()
     setUser(null)
   }, [])
 

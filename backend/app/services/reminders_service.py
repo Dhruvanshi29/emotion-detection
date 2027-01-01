@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.reminder import Notification, Reminder
 from app.models.user import User, UserPreferences
 from app.schemas.reminder import ReminderCreate, ReminderUpdate
-from app.services import email_service, push_service
+from app.services import email_service, push_service, realtime
 from app.models.push_subscription import PushSubscription
 
 
@@ -284,6 +284,8 @@ async def dispatch_due(
         created += 1
     if created:
         await db.commit()
+        for user_id in {r.user_id for r in rows}:
+            realtime.publish(user_id, "notification")
     return created
 
 

@@ -503,7 +503,7 @@ async def build_insights(
     if j_now or j_prev:
         arrow = "↑" if j_now > j_prev else ("↓" if j_now < j_prev else "→")
         highlights.append(
-            f"Journaled {j_now} day(s) this window {arrow} vs {j_prev} previously."
+            f"Wrote {j_now} journal entr{'y' if j_now == 1 else 'ies'} this window {arrow} vs {j_prev} previously."
         )
 
     x_now = int(

@@ -15,7 +15,9 @@ import io
 import logging
 import math
 import struct
+import sys
 import wave
+from array import array
 from dataclasses import dataclass
 from typing import Optional
 
@@ -61,77 +63,62 @@ def extract_features(
         )
 
 
+_SAMPLE_CODES = {1: ("B", 128.0), 2: ("h", 32768.0), 4: ("i", float(1 << 31))}
+
+
 def _analyze_wav(audio: bytes) -> AcousticFeatures:
+    """Single pass over ~30 ms frames, so memory stays flat for long clips."""
+    frame_energy: list[tuple[float, int]] = []  # (sum of squares, sample count)
     with wave.open(io.BytesIO(audio), "rb") as wf:
         n_channels = wf.getnchannels()
         sampwidth = wf.getsampwidth()
         framerate = wf.getframerate()
-        n_frames = wf.getnframes()
-        raw = wf.readframes(n_frames)
+        if framerate == 0 or wf.getnframes() == 0:
+            return AcousticFeatures(features_available=False)
+        if sampwidth not in _SAMPLE_CODES:
+            return AcousticFeatures(
+                features_available=False,
+                duration_seconds=wf.getnframes() / float(framerate),
+            )
+        code, max_amp = _SAMPLE_CODES[sampwidth]
+        frame_len = max(1, int(framerate * 0.03))
+        while raw := wf.readframes(frame_len):
+            values = array(code)
+            values.frombytes(raw[: len(raw) - len(raw) % sampwidth])
+            if sys.byteorder == "big":
+                values.byteswap()  # WAV samples are little-endian.
+            # 8-bit PCM is unsigned in WAV, centred on 128.
+            samples = [v - 128 for v in values] if sampwidth == 1 else values
+            if n_channels > 1:
+                samples = [
+                    sum(samples[i : i + n_channels]) / n_channels
+                    for i in range(0, len(samples) - n_channels + 1, n_channels)
+                ]
+            if len(samples):
+                frame_energy.append(
+                    (sum(v * v for v in samples) / (max_amp * max_amp), len(samples))
+                )
 
-    if n_frames == 0 or framerate == 0 or sampwidth not in (1, 2, 4):
+    total_samples = sum(n for _, n in frame_energy)
+    if not total_samples:
         return AcousticFeatures(features_available=False)
+    # Derived from what was actually read: a truncated upload, or a streaming
+    # encoder's placeholder header, can declare far more frames than exist.
+    duration = total_samples / float(framerate)
+    rms = math.sqrt(sum(e for e, _ in frame_energy) / total_samples)
 
-    duration = n_frames / float(framerate)
-
-    if sampwidth == 1:
-        # 8-bit PCM is unsigned in WAV.
-        samples = [(b - 128) / 128.0 for b in raw]
-        max_amp = 1.0
-    elif sampwidth == 2:
-        n = len(raw) // 2
-        ints = struct.unpack("<" + "h" * n, raw[: n * 2])
-        max_amp = 32768.0
-        samples = [x / max_amp for x in ints]
-    else:  # sampwidth == 4
-        n = len(raw) // 4
-        ints = struct.unpack("<" + "i" * n, raw[: n * 4])
-        max_amp = float(1 << 31)
-        samples = [x / max_amp for x in ints]
-
-    if n_channels > 1:
-        # Downmix to mono by averaging channels.
-        merged = []
-        for i in range(0, len(samples), n_channels):
-            group = samples[i : i + n_channels]
-            merged.append(sum(group) / len(group))
-        samples = merged
-
-    if not samples:
-        return AcousticFeatures(features_available=False, duration_seconds=duration)
-
-    total_sq = 0.0
-    for s in samples:
-        total_sq += s * s
-    rms = math.sqrt(total_sq / len(samples))
-
-    # Frame the signal (~30 ms) and count low-energy frames as pauses.
-    frame_len = max(1, int(framerate * 0.03))
-    frames_scanned = 0
-    pause_frames = 0
-    # A pause threshold at 20% of RMS works reasonably across gain levels; if the
-    # audio is silence RMS will be ~0 and we skip the ratio.
+    # A pause threshold at 20% of RMS works reasonably across gain levels; if
+    # the audio is silence RMS will be ~0 and we skip the ratio.
     threshold = max(rms * 0.2, 1e-4)
-    for start in range(0, len(samples), frame_len):
-        chunk = samples[start : start + frame_len]
-        if not chunk:
-            continue
-        frames_scanned += 1
-        sq = 0.0
-        for s in chunk:
-            sq += s * s
-        frame_rms = math.sqrt(sq / len(chunk))
-        if frame_rms < threshold:
-            pause_frames += 1
-
     pause_ratio: Optional[float] = None
-    if rms > 1e-4 and frames_scanned > 0:
-        pause_ratio = pause_frames / frames_scanned
+    if rms > 1e-4:
+        pauses = sum(1 for e, n in frame_energy if math.sqrt(e / n) < threshold)
+        pause_ratio = pauses / len(frame_energy)
 
     return AcousticFeatures(
         features_available=True,
         duration_seconds=duration,
         energy_rms=rms,
         pause_ratio=pause_ratio,
-        frame_count=frames_scanned,
+        frame_count=len(frame_energy),
     )

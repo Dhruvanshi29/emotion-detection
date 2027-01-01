@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { api } from '../lib/api'
+import { api, errorMessage } from '../lib/api'
 
 type Exercise = {
   id: string
@@ -76,7 +76,7 @@ function categoryChip(category: string) {
     CATEGORY_STYLES[category] ||
     'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
   return (
-    <span className={`text-[10px] uppercase tracking-wide rounded-full px-2 py-0.5 ${cls}`}>
+    <span className={`text-xs uppercase tracking-wide rounded-full px-2 py-0.5 ${cls}`}>
       {category}
     </span>
   )
@@ -86,6 +86,11 @@ function fmtSeconds(s: number): string {
   const m = Math.floor(s / 60)
   const r = s % 60
   return m ? `${m}m${r ? ` ${r}s` : ''}` : `${r}s`
+}
+
+/** The timer opens where Start was; on a small screen, make sure all of it shows. */
+function bringIntoView(panel: HTMLElement | null) {
+  panel?.scrollIntoView({ block: 'nearest' })
 }
 
 export default function WellnessPage() {
@@ -113,28 +118,23 @@ export default function WellnessPage() {
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
   const [activeSession, setActiveSession] = useState<SessionRow | null>(null)
   const [remaining, setRemaining] = useState(0)
+  const [endsAt, setEndsAt] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const loading = wellnessQuery.isPending
-  const loadError = wellnessQuery.error as
-    | { response?: { data?: { detail?: string } }; message?: string }
-    | null
-  const displayError =
-    error ||
-    (loadError
-      ? loadError.response?.data?.detail || loadError.message || 'Failed to load'
-      : null)
+  const displayError = error || (wellnessQuery.error ? errorMessage(wellnessQuery.error, 'Failed to load') : null)
 
   async function load() {
     await wellnessQuery.refetch()
   }
 
+  // Counted from the clock: browsers slow timers down in background tabs.
   useEffect(() => {
-    if (!activeSession) return
+    if (!endsAt) return
     const id = window.setInterval(() => {
-      setRemaining((r) => Math.max(0, r - 1))
-    }, 1000)
+      setRemaining(Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)))
+    }, 250)
     return () => window.clearInterval(id)
-  }, [activeSession])
+  }, [endsAt])
 
   const activeGoalKinds = new Set(
     goals.filter((g) => g.is_active).map((g) => g.kind),
@@ -155,8 +155,7 @@ export default function WellnessPage() {
       }
       await load()
     } catch (e) {
-      const err = e as { response?: { data?: { detail?: string } }; message?: string }
-      setError(err.response?.data?.detail || err.message || 'Failed to update goals')
+      setError(errorMessage(e, 'Failed to update goals'))
     }
   }
 
@@ -168,10 +167,10 @@ export default function WellnessPage() {
       })
       const exercise = exercises.find((item) => item.slug === slug)
       setRemaining(exercise?.duration_seconds ?? 0)
+      setEndsAt(Date.now() + (exercise?.duration_seconds ?? 0) * 1000)
       setActiveSession(r.data)
     } catch (e) {
-      const err = e as { response?: { data?: { detail?: string } }; message?: string }
-      setError(err.response?.data?.detail || err.message || 'Failed to start')
+      setError(errorMessage(e, 'Failed to start'))
     }
   }
 
@@ -183,10 +182,10 @@ export default function WellnessPage() {
         rating,
       })
       setActiveSession(null)
+      setEndsAt(null)
       await load()
     } catch (e) {
-      const err = e as { response?: { data?: { detail?: string } }; message?: string }
-      setError(err.response?.data?.detail || err.message || 'Failed to complete')
+      setError(errorMessage(e, 'Failed to complete'))
     }
   }
 
@@ -271,7 +270,7 @@ export default function WellnessPage() {
                   <span>score {r.score.toFixed(2)}</span>
                 </div>
                 {r.reasons.length > 0 && (
-                  <div className="text-[11px] text-slate-500 mt-1 italic">
+                  <div className="text-xs text-slate-500 mt-1 italic">
                     {r.reasons.join(' · ')}
                   </div>
                 )}
@@ -325,59 +324,57 @@ export default function WellnessPage() {
               <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed bg-slate-50 dark:bg-slate-950/40 rounded-md p-3">
                 {selected.body}
               </pre>
-              <div className="mt-4">
-                <button
-                  onClick={() => startExercise(selected.slug)}
-                  disabled={activeSession !== null}
-                  className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  Start
-                </button>
-              </div>
+              {activeSession ? (
+                <div ref={bringIntoView} className="mt-4 scroll-mb-28 scroll-mt-24 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/30 p-5 space-y-3">
+                  <div className="text-sm uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
+                    In progress
+                  </div>
+                  <div className="text-lg font-semibold">
+                    {activeSession.exercise_title}
+                  </div>
+                  <div className="text-3xl font-mono">
+                    {Math.floor(remaining / 60)
+                      .toString()
+                      .padStart(2, '0')}
+                    :{(remaining % 60).toString().padStart(2, '0')}
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-400">
+                    When you're done, rate how helpful it was:
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        onClick={() => completeActive(n)}
+                        className="rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-3 py-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        {n}★
+                      </button>
+                    ))}
+                    <button
+                      onClick={() => completeActive(null)}
+                      className="rounded-md bg-slate-700 text-white px-3 py-1 hover:bg-slate-800"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-4">
+                  <button
+                    onClick={() => startExercise(selected.slug)}
+                    className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700"
+                  >
+                    Start
+                  </button>
+                </div>
+              )}
             </>
           ) : (
             <div className="text-sm text-slate-500">Pick an exercise to view.</div>
           )}
         </div>
       </div>
-
-      {/* Active session panel */}
-      {activeSession && (
-        <div className="rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/30 p-5 space-y-3">
-          <div className="text-sm uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
-            In progress
-          </div>
-          <div className="text-lg font-semibold">
-            {activeSession.exercise_title}
-          </div>
-          <div className="text-3xl font-mono">
-            {Math.floor(remaining / 60)
-              .toString()
-              .padStart(2, '0')}
-            :{(remaining % 60).toString().padStart(2, '0')}
-          </div>
-          <div className="text-xs text-slate-600 dark:text-slate-400">
-            When you're done, rate how helpful it was:
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {[1, 2, 3, 4, 5].map((n) => (
-              <button
-                key={n}
-                onClick={() => completeActive(n)}
-                className="rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-3 py-1 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                {n}★
-              </button>
-            ))}
-            <button
-              onClick={() => completeActive(null)}
-              className="rounded-md bg-slate-700 text-white px-3 py-1 hover:bg-slate-800"
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Recent sessions */}
       {sessions.length > 0 && (
@@ -396,10 +393,10 @@ export default function WellnessPage() {
                   </div>
                 </div>
                 {s.rating != null && (
-                  <div className="text-sm text-amber-500">
+                  <div className="text-sm text-amber-600">
                     {'★'.repeat(s.rating)}
-                    <span className="text-slate-300 dark:text-slate-700">
-                      {'★'.repeat(5 - s.rating)}
+                    <span className="text-slate-500 dark:text-slate-700">
+                      {'☆'.repeat(5 - s.rating)}
                     </span>
                   </div>
                 )}

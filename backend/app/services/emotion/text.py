@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Protocol
@@ -87,10 +88,8 @@ class LLMEmotionAnalyzer:
         parsed = _extract_json(resp.text)
         if parsed is None:
             logger.warning("emotion.llm returned unparseable text: %r", resp.text[:200])
-            fallback = _lexicon_analyze(text)
-            fallback.provider = resp.provider
-            fallback.model = resp.model
-            return fallback
+            # Keep the lexicon's own provider label: the LLM did not produce this.
+            return _lexicon_analyze(text)
 
         return _coerce_result(parsed, provider=resp.provider, model=resp.model)
 
@@ -99,30 +98,40 @@ def _extract_json(text: str) -> Optional[dict]:
     text = text.strip()
     if not text:
         return None
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
+    candidates = [text]
     m = re.search(r"\{.*\}", text, re.DOTALL)
-    if not m:
-        return None
+    if m:
+        candidates.append(m.group(0))
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _unit_float(value: object, default: float = 0.0) -> float:
+    """Coerce to [0, 1]. JSON from models may contain NaN/Infinity (plan §4.2)."""
     try:
-        return json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return None
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(0.0, min(1.0, number))
 
 
 def _coerce_result(
     data: dict, *, provider: Optional[str], model: Optional[str]
 ) -> TextEmotionResult:
-    scores_in = data.get("scores") or {}
-    scores: Dict[str, float] = {}
-    for name in EMOTIONS:
-        v = scores_in.get(name, 0.0)
-        try:
-            scores[name] = max(0.0, min(1.0, float(v)))
-        except (TypeError, ValueError):
-            scores[name] = 0.0
+    scores_in = data.get("scores")
+    if not isinstance(scores_in, dict):
+        scores_in = {}
+    scores: Dict[str, float] = {
+        name: _unit_float(scores_in.get(name)) for name in EMOTIONS
+    }
 
     total = sum(scores.values())
     if total <= 0:
@@ -136,11 +145,7 @@ def _coerce_result(
     sent_in = str(data.get("sentiment") or "").lower()
     sentiment = sent_in if sent_in in SENTIMENTS else _sentiment_from_scores(scores)
 
-    try:
-        conf = float(data.get("confidence", scores[dominant]))
-    except (TypeError, ValueError):
-        conf = scores[dominant]
-    conf = max(0.0, min(1.0, conf))
+    conf = _unit_float(data.get("confidence"), default=scores[dominant])
 
     signals_raw = data.get("signals") or []
     signals: List[str] = []
@@ -184,14 +189,16 @@ def _neutral_result() -> TextEmotionResult:
         confidence=0.0,
         scores=scores,
         signals=[],
+        provider="lexicon",
+        model="fallback-v2",
     )
 
 
 # ---------- Lexicon fallback ----------
 
 _LEXICON: Dict[str, List[str]] = {
-    "joy": ["happy", "great", "glad", "grateful", "excited", "love", "wonderful", "amazing", "hopeful"],
-    "sadness": ["sad", "down", "cry", "cried", "crying", "lonely", "empty", "grief", "hurt", "miss"],
+    "joy": ["happy", "great", "glad", "grateful", "excited", "love", "wonderful", "amazing", "hopeful", "feel light", "calm", "peaceful", "relieved", "proud"],
+    "sadness": ["sad", "unhappy", "feeling down", "feel down", "feel heavy", "feel tender", "hopeless", "cry", "cried", "crying", "lonely", "empty", "grief", "hurt", "miss"],
     "anger": ["angry", "furious", "mad", "annoyed", "irritated", "hate", "resent", "frustrated"],
     "fear": ["scared", "afraid", "anxious", "worried", "panicked", "nervous", "terrified"],
     "surprise": ["surprised", "shocked", "unexpected", "wow", "sudden"],
@@ -199,16 +206,31 @@ _LEXICON: Dict[str, List[str]] = {
 }
 
 
+# "not happy", "don't feel sad", "never been angry": a negator up to two words
+# before the feeling means the feeling itself is absent.
+_NEGATED = r"(?:\b(?:not|never|no|without|hardly|isn't|wasn't|aren't|don't|didn't|doesn't)\s+(?:\w+\s+){0,2})"
+# A denied good feeling is still informative; a denied hard one is not.
+_NEGATION_FLIP = {"joy": "sadness"}
+
+
 def _lexicon_analyze(text: str) -> TextEmotionResult:
-    t = text.lower()
+    t = text.lower().replace("\u2019", "'")
     raw: Dict[str, float] = {name: 0.0 for name in EMOTIONS}
     signals: List[str] = []
     for emo, words in _LEXICON.items():
         for w in words:
-            if re.search(rf"\b{re.escape(w)}\b", t):
+            word = rf"\b{re.escape(w)}\b"
+            hits = len(re.findall(word, t))
+            if not hits:
+                continue
+            negated = len(re.findall(_NEGATED + word, t))
+            if hits > negated:
                 raw[emo] += 1.0
                 if w not in signals:
                     signals.append(w)
+            elif emo in _NEGATION_FLIP:
+                raw[_NEGATION_FLIP[emo]] += 1.0
+                signals.append(f"not {w}")
 
     total = sum(raw.values())
     if total == 0:
@@ -223,5 +245,5 @@ def _lexicon_analyze(text: str) -> TextEmotionResult:
         scores=scores,
         signals=signals[:4],
         provider="lexicon",
-        model="fallback-v1",
+        model="fallback-v2",
     )

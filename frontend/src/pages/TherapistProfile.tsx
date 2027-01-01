@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api } from '../lib/api'
+import { api, errorMessage } from '../lib/api'
 
 type AvailabilitySlot = {
   weekday: number
@@ -86,7 +86,7 @@ export default function TherapistProfilePage() {
   const error = queryError
     ? queryError.response?.status === 404
       ? 'Profile not found.'
-      : queryError.response?.data?.detail || 'Failed to load'
+      : errorMessage(queryError, 'Failed to load')
     : null
 
   const [reporting, setReporting] = useState(false)
@@ -107,8 +107,7 @@ export default function TherapistProfilePage() {
       setReportMsg('Report submitted. Thank you — our team will review it.')
       setReportNotes('')
     } catch (e) {
-      const err = e as { response?: { data?: { detail?: string } } }
-      setReportMsg(err.response?.data?.detail || 'Could not submit report.')
+      setReportMsg(errorMessage(e, 'Could not submit report.'))
     } finally {
       setReportBusy(false)
     }
@@ -148,19 +147,19 @@ export default function TherapistProfilePage() {
             {data.timezone ? ` · ${data.timezone}` : ''}
           </div>
           <div className="mt-2 flex flex-wrap gap-2">
-            <span className="text-[10px] uppercase rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200 px-2 py-0.5">
+            <span className="text-xs uppercase rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200 px-2 py-0.5">
               verified · {data.verification?.license_authority ?? 'authority'}
             </span>
             {data.accepts_new_clients ? (
-              <span className="text-[10px] uppercase rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200 px-2 py-0.5">
+              <span className="text-xs uppercase rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200 px-2 py-0.5">
                 accepting new clients
               </span>
             ) : (
-              <span className="text-[10px] uppercase rounded-full bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 px-2 py-0.5">
+              <span className="text-xs uppercase rounded-full bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 px-2 py-0.5">
                 waitlist
               </span>
             )}
-            <span className="text-[10px] uppercase rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5">
+            <span className="text-xs uppercase rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5">
               {fmtPrice(data)} / session
             </span>
           </div>
@@ -203,7 +202,7 @@ export default function TherapistProfilePage() {
         <h2 className="text-sm font-semibold uppercase text-slate-500">Modality</h2>
         <div className="mt-2 text-sm">
           {data.offers_online ? '✓ Online' : '— Online'}
-          <span className="mx-3 text-slate-400">|</span>
+          <span className="mx-3 text-slate-500">|</span>
           {data.offers_in_person ? '✓ In person' : '— In person'}
         </div>
       </section>

@@ -52,6 +52,8 @@ async def _analyze_message_bg(
 
     try:
         async with _session_mod.SessionLocal() as db:
+            if not await chat_service.message_exists(db, message_id):
+                return  # Deleted while it was being analyzed.
             await emotion_service.persist_result(
                 db,
                 user_id=user_id,
@@ -100,6 +102,9 @@ async def chat_message(
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="conversation not found")
+    except ValueError:
+        # Only invisible characters were sent.
+        raise HTTPException(status_code=422, detail="Message is empty")
 
     if get_settings().is_production:
         await task_queue.enqueue(
@@ -166,6 +171,9 @@ async def chat_message_stream(
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="conversation not found")
+    except ValueError:
+        # Only invisible characters were sent.
+        raise HTTPException(status_code=422, detail="Message is empty")
 
     if get_settings().is_production:
         await task_queue.enqueue(

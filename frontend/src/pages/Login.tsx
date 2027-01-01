@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { googleAuthConfigured } from '../lib/googleAuth'
 
@@ -11,6 +12,10 @@ const schema = z.object({
   password: z.string().min(8, 'At least 8 characters'),
   mfa_code: z.string().regex(/^\d{6}$/, 'Use the 6-digit code').optional().or(z.literal('')),
 })
+
+/** What the server answers when the password was right but a code is needed. */
+const CODE_NEEDED = 'A valid 6-digit authenticator code is required'
+
 type Form = z.infer<typeof schema>
 
 export default function LoginPage() {
@@ -18,6 +23,7 @@ export default function LoginPage() {
   const nav = useNavigate()
   const loc = useLocation() as { state?: { from?: string } }
   const [err, setErr] = useState<string | null>(null)
+  const [needsCode, setNeedsCode] = useState(false)
   const {
     register,
     handleSubmit,
@@ -38,16 +44,17 @@ export default function LoginPage() {
             await login(data.email, data.password, data.mfa_code || undefined)
             nav(loc.state?.from ?? '/chat', { replace: true })
           } catch (e: unknown) {
-            const msg =
-              (e as { response?: { data?: { detail?: string } } }).response
-                ?.data?.detail ?? 'Login failed'
-            setErr(msg)
+            const message = errorMessage(e, 'Login failed')
+            if (message !== CODE_NEEDED) setErr(message)
+            else if (needsCode) setErr('That code did not work. Codes change every 30 seconds, so try the newest one.')
+            else setNeedsCode(true)
           }
         })}
       >
         <div>
-          <label className="block text-sm mb-1">Email</label>
+          <label htmlFor="login-email" className="block text-sm mb-1">Email</label>
           <input
+            id="login-email"
             type="email"
             autoComplete="email"
             className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
@@ -58,21 +65,9 @@ export default function LoginPage() {
           )}
         </div>
         <div>
-          <label className="block text-sm mb-1">Authenticator code <span className="text-slate-400">(if enabled)</span></label>
+          <div className="flex items-center justify-between"><label htmlFor="login-password" className="block text-sm mb-1">Password</label><Link to="/forgot-password" className="text-xs text-indigo-600 hover:underline">Forgot password?</Link></div>
           <input
-            type="text"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            maxLength={6}
-            placeholder="000000"
-            className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 tracking-[0.25em]"
-            {...register('mfa_code')}
-          />
-          {errors.mfa_code && <p className="text-sm text-red-600 mt-1">{errors.mfa_code.message}</p>}
-        </div>
-        <div>
-          <div className="flex items-center justify-between"><label className="block text-sm mb-1">Password</label><Link to="/forgot-password" className="text-xs text-indigo-600 hover:underline">Forgot password?</Link></div>
-          <input
+            id="login-password"
             type="password"
             autoComplete="current-password"
             className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
@@ -84,6 +79,23 @@ export default function LoginPage() {
             </p>
           )}
         </div>
+        {needsCode && (
+          <div>
+            <label htmlFor="login-code" className="block text-sm mb-1">Authenticator code</label>
+            <input
+              id="login-code"
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              autoFocus
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 tracking-[0.25em]"
+              {...register('mfa_code')}
+            />
+            <p className="text-sm text-slate-500 mt-1">Your password is right. Enter the 6 digits from your authenticator app.</p>
+            {errors.mfa_code && <p className="text-sm text-red-600 mt-1">{errors.mfa_code.message}</p>}
+          </div>
+        )}
         {err && <p className="text-sm text-red-600">{err}</p>}
         <button
           type="submit"
@@ -95,7 +107,7 @@ export default function LoginPage() {
       </form>
       {googleAuthConfigured && (
         <>
-          <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
+          <div className="my-5 flex items-center gap-3 text-xs text-slate-500">
             <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
             or
             <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
@@ -109,10 +121,7 @@ export default function LoginPage() {
                 await loginWithGoogle()
                 nav(loc.state?.from ?? '/chat', { replace: true })
               } catch (e: unknown) {
-                const msg =
-                  (e as { response?: { data?: { detail?: string } } }).response
-                    ?.data?.detail ?? 'Google sign-in failed'
-                setErr(msg)
+                setErr(errorMessage(e, 'Google sign-in failed'))
               }
             }}
           >

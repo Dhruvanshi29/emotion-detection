@@ -16,3 +16,12 @@ test('registration keeps age and care boundaries clear on small screens', async 
   await expect(page.getByText(/not emergency or medical care/i)).toBeVisible()
   await expect(page.getByRole('button', { name: /create my private space/i })).toBeVisible()
 })
+
+test('a blank birth year asks for one, and does not say you are too young', async ({ page }) => {
+  await page.goto('/register')
+  await page.getByLabel('Email').fill('sam@example.com')
+  await page.getByLabel('Password').fill('long-enough')
+  await page.getByRole('button', { name: /create my private space/i }).click()
+  await expect(page.getByText('Enter the year you were born, like 1990')).toBeVisible()
+  await expect(page.getByText(/must be at least 18/i)).toHaveCount(0)
+})

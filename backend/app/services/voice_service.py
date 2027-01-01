@@ -5,6 +5,7 @@ Raw audio bytes are consumed here and MUST NOT be persisted anywhere.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import List, Optional
@@ -50,8 +51,12 @@ async def run_pipeline(
         preferred=preferred,
     )
 
-    features = extract_features(
-        audio, content_type=content_type, stt_duration=stt.duration_seconds
+    # CPU-bound: keep it off the event loop so other requests are not stalled.
+    features = await asyncio.to_thread(
+        extract_features,
+        audio,
+        content_type=content_type,
+        stt_duration=stt.duration_seconds,
     )
 
     words = [w for w in stt.text.split() if w.strip()]

@@ -20,6 +20,7 @@ from app.schemas.facial import (
     dominant_and_sentiment,
     normalize_scores,
 )
+from app.services import realtime
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ async def persist_submission(
     await db.commit()
     await db.refresh(fa)
     await db.refresh(event)
+    realtime.publish(user_id, "emotion", source="face")
     return fa, event
 
 

@@ -9,6 +9,7 @@ from app.api.deps import CurrentUser
 from app.db.session import get_db
 from app.models.user import User, UserPreferences, UserProfile
 from app.schemas.user import UserOut, UserUpdate
+from app.services import consent_service
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -40,6 +41,12 @@ async def patch_me(
         user.profile = UserProfile()
     if user.preferences is None:
         user.preferences = UserPreferences()
+
+    # Consent changed here (profile, onboarding) belongs in the same history the
+    # privacy page shows, not only changes made on that page.
+    for kind, attr in consent_service.KIND_TO_PREFS_ATTR.items():
+        if data.get(attr) is not None and data[attr] != getattr(user.preferences, attr):
+            db.add(consent_service.ledger_entry(user.id, kind, data[attr], "profile"))
 
     for key, value in data.items():
         if key in _PROFILE_FIELDS:

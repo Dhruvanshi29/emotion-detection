@@ -24,6 +24,7 @@ from app.models.reminder import Notification, Reminder
 from app.models.user import User
 from app.models.voice import VoiceAnalysis
 from app.models.wellness import ExerciseSession, UserGoal
+from app.services import emotion_service
 
 
 def _row_to_dict(row: Any, *, exclude: set[str] | None = None) -> Dict[str, Any]:
@@ -124,7 +125,7 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
 
     counts = {k: len(v) for k, v in data.items()}
 
-    user_dict = _row_to_dict(user, exclude={"hashed_password"})
+    user_dict = _row_to_dict(user, exclude={"hashed_password", "mfa_secret"})
     user_dict["profile"] = (
         _row_to_dict(user.profile) if user.profile is not None else None
     )
@@ -160,6 +161,8 @@ async def delete_category(db: AsyncSession, user_id: str, category: str) -> int:
     if models is None:
         raise ValueError(f"unknown category: {category}")
     total = 0
+    if category in ("chat", "journal", "voice"):
+        await emotion_service.scrub_text_for_refs(db, user_id=user_id, source=category)
     for model in models:
         res = await db.execute(delete(model).where(model.user_id == user_id))
         total += int(res.rowcount or 0)
