@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import base64
+import os
 from pathlib import Path
 from typing import List
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -232,8 +233,19 @@ class Settings(BaseSettings):
         but it is not guaranteed to run for every process (notably workers).
         Enforcing the invariants here keeps every entry point fail-closed.
         """
+        if not self.git_sha:
+            # Render sets this on every deploy; /health reports it.
+            self.git_sha = os.getenv("RENDER_GIT_COMMIT", "")
         if not self.is_production:
             return self
+
+        # Safe values when nothing was chosen. The website and API are on
+        # different domains, so only SameSite=None cookies reach the API; the
+        # CSRF token guards those requests. An explicit unsafe value still fails.
+        if "auth_cookie_secure" not in self.model_fields_set:
+            self.auth_cookie_secure = True
+        if "auth_cookie_samesite" not in self.model_fields_set:
+            self.auth_cookie_samesite = "none"
 
         low_db = self.database_url.lower()
         if low_db.startswith("sqlite"):
@@ -275,7 +287,10 @@ class Settings(BaseSettings):
             if self.auth_cookie_samesite.lower() not in {"lax", "strict", "none"}:
                 raise ValueError("AUTH_COOKIE_SAMESITE must be lax, strict, or none")
         if not self.field_encryption_key:
-            raise ValueError("FIELD_ENCRYPTION_KEY is required in production")
+            raise ValueError(
+                "FIELD_ENCRYPTION_KEY is required in production. Create one with: "
+                "python -c \"import secrets; print(secrets.token_hex(32))\""
+            )
         try:
             raw_key = self.field_encryption_key.strip()
             key = bytes.fromhex(raw_key) if len(raw_key) == 64 else base64.urlsafe_b64decode(raw_key + "=" * (-len(raw_key) % 4))

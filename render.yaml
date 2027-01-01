@@ -27,12 +27,6 @@ services:
         value: web
       - key: APP_VERSION
         value: 0.1.0
-      - key: GIT_SHA
-        # Render exposes the deploy commit as RENDER_GIT_COMMIT.
-        fromService:
-          type: web
-          name: emotion-detection-api
-          envVarKey: RENDER_GIT_COMMIT
       - key: LOG_LEVEL
         value: INFO
       - key: PYTHON_VERSION
@@ -52,8 +46,12 @@ services:
         sync: false
       - key: FRONTEND_URL
         sync: false
+      # Production refuses to start without this. Render ignores new
+      # `sync: false` variables on a service that already exists, so it must
+      # generate the key. An existing value is never replaced. Back it up:
+      # encrypted data cannot be read without it.
       - key: FIELD_ENCRYPTION_KEY
-        sync: false
+        generateValue: true
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

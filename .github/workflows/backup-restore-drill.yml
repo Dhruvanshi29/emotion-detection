@@ -9,27 +9,53 @@ jobs:
   restore-drill:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Plain libpq URLs (postgresql://...?sslmode=require), not the app's
+      # asyncpg URL, and Neon's direct host rather than the "-pooler" one.
+      SOURCE_DATABASE_URL: ${{ secrets.BACKUP_SOURCE_DATABASE_URL }}
+      RESTORE_DATABASE_URL: ${{ secrets.BACKUP_RESTORE_DATABASE_URL }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Require isolated database secrets
-        env:
-          SOURCE_DATABASE_URL: ${{ secrets.BACKUP_SOURCE_DATABASE_URL }}
-          RESTORE_DATABASE_URL: ${{ secrets.BACKUP_RESTORE_DATABASE_URL }}
+      - name: Check the database secrets
+        id: config
         run: |
-          test -n "$SOURCE_DATABASE_URL"
-          test -n "$RESTORE_DATABASE_URL"
-          test "$SOURCE_DATABASE_URL" != "$RESTORE_DATABASE_URL"
-      - name: Dump encrypted production database connection
-        env:
-          SOURCE_DATABASE_URL: ${{ secrets.BACKUP_SOURCE_DATABASE_URL }}
+          if [ -z "$SOURCE_DATABASE_URL" ] || [ -z "$RESTORE_DATABASE_URL" ]; then
+            message="Backups are NOT being verified: set the BACKUP_SOURCE_DATABASE_URL and BACKUP_RESTORE_DATABASE_URL repository secrets."
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::$message"
+              exit 1
+            fi
+            echo "::warning::$message"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$SOURCE_DATABASE_URL" = "$RESTORE_DATABASE_URL" ]; then
+            echo "::error::Source and restore must be different databases: the restore overwrites its target."
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      # pg_dump refuses to read a server newer than itself, so match it.
+      - name: Install the matching PostgreSQL client
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          version_num=$(psql "$SOURCE_DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "show server_version_num")
+          major=$((version_num / 10000))
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y "postgresql-client-$major"
+          echo "/usr/lib/postgresql/$major/bin" >> "$GITHUB_PATH"
+
+      - name: Dump the production database
+        if: steps.config.outputs.ready == 'true'
         run: pg_dump "$SOURCE_DATABASE_URL" --format=custom --no-owner --no-acl --file="$RUNNER_TEMP/saaya.dump"
-      - name: Restore into disposable drill database
-        env:
-          RESTORE_DATABASE_URL: ${{ secrets.BACKUP_RESTORE_DATABASE_URL }}
-        run: pg_restore "$RESTORE_DATABASE_URL" --clean --if-exists --no-owner --no-acl "$RUNNER_TEMP/saaya.dump"
+
+      - name: Restore into the disposable drill database
+        if: steps.config.outputs.ready == 'true'
+        run: pg_restore --dbname="$RESTORE_DATABASE_URL" --exit-on-error --clean --if-exists --no-owner --no-acl "$RUNNER_TEMP/saaya.dump"
+
       - name: Verify schema and essential tables
-        env:
-          RESTORE_DATABASE_URL: ${{ secrets.BACKUP_RESTORE_DATABASE_URL }}
+        if: steps.config.outputs.ready == 'true'
         run: |
           psql "$RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1 -c "select version_num from alembic_version;"
           psql "$RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1 -c "select count(*) >= 0 as users_readable from users;"
