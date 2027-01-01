@@ -383,11 +383,89 @@ test.describe('in India', () => {
   })
 })
 
+for (const theme of ['light', 'dark'] as const) {
+  test(`inputs have an edge you can see, in ${theme}`, async ({ page }) => {
+    await signedIn(page, { ...filled, 'GET /users/me': { ...user, preferences: { ...user.preferences, theme } } })
+    for (const path of ['chat', 'journal', 'profile']) {
+      await page.goto(`/${path}`)
+      const field = page.locator('.app-content :is(input:not([type=checkbox]), textarea)').locator('visible=true').first()
+      await expect(field, path).toHaveCSS('border-top-color', theme === 'light' ? 'rgb(109, 124, 117)' : 'rgb(102, 123, 114)')
+    }
+  })
+}
+
+/** Is the line being typed on screen, with nothing laid over it? */
+const caretShows = (page: Page) => page.evaluate(() => {
+  const box = document.querySelector<HTMLTextAreaElement>('#journal-how-you-feel')!
+  const style = getComputedStyle(box)
+  const line = parseFloat(style.lineHeight)
+  const rows = box.value.split('\n').length
+  const at = box.getBoundingClientRect()
+  const y = at.top + parseFloat(style.paddingTop) + (rows - 0.5) * line - box.scrollTop
+  return document.elementFromPoint(at.left + 20, y) === box
+})
+
+test('on a phone, the journal never hides the line being typed', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 })
+  await signedIn(page, filled)
+  await page.goto('/journal')
+  await page.getByLabel('How you feel').focus()
+  for (let n = 1; n <= 16; n++) {
+    await page.keyboard.type(`line ${n}`)
+    if (n % 5 === 0) await expect.poll(() => caretShows(page), `line ${n}`).toBe(true)
+    await page.keyboard.press('Enter')
+  }
+  // Android shrinks the page when its keyboard opens.
+  await page.setViewportSize({ width: 360, height: 370 })
+  await page.keyboard.type('last')
+  await expect.poll(() => caretShows(page)).toBe(true)
+  await expect(page.getByRole('button', { name: 'Save entry' })).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('.mobile-nav')).toBeHidden()
+})
+
+test('with the keyboard open, Send works and nothing covers it', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 370 })
+  const calls = await signedIn(page, {
+    'POST /chat/message/stream': (route: Route) => route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'event: delta\ndata: I hear you.\n\nevent: done\ndata: {"conversation_id":"c9","text":"I hear you.","risk_level":"low"}\n\n',
+    }),
+    'GET /chat/conversations/c9': { id: 'c9', title: 'Hi', archived: false, updated_at: '2026-11-02T09:00:00Z', messages: [
+      { id: 'a', role: 'user', content: 'Hard day', risk_level: 'low' }, { id: 'b', role: 'assistant', content: 'I hear you.', risk_level: 'low' },
+    ] },
+  })
+  await page.goto('/chat')
+  await page.getByLabel('Your message').fill('Hard day')
+  const send = page.getByRole('button', { name: 'Send' })
+  await expect(send).toBeInViewport({ ratio: 1 })
+  await send.click()
+  // Each reply is announced once, by name.
+  await expect(page.getByRole('status').filter({ hasText: 'Saaya: I hear you.' })).toHaveCount(1)
+  await expect(page.locator('[aria-live="polite"]')).toHaveCount(0)
+  expect(calls).toContain('POST /chat/message/stream')
+})
+
+test('a new page is announced, and Tab starts inside it', async ({ page }) => {
+  await signedIn(page, filled)
+  await page.goto('/chat')
+  await page.locator('a[href="/journal"]').locator('visible=true').first().click()
+  await expect(page.getByRole('status').filter({ hasText: /^Journal$/ })).toHaveCount(1)
+  await expect(page.locator('#main')).toBeFocused()
+  await page.reload()
+  await expect(page.getByLabel('How you feel')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#main')).toBeFocused()
+})
+
 test('onboarding has no menu, and a refresh keeps the step', async ({ page }) => {
   await signedIn(page, filled)
   await page.goto('/onboarding')
   await expect(page.locator('.mobile-nav, .app-sidebar')).toHaveCount(0)
   await page.getByRole('button', { name: 'Continue' }).click()
+  // Not on "Finish", which would skip the privacy choices.
+  await expect(page.getByRole('heading', { name: 'You stay in control' })).toBeFocused()
   await page.reload()
   await expect(page.getByText('Step 2 of 2')).toBeVisible()
 })

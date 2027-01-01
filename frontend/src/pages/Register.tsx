@@ -3,8 +3,10 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Link, useNavigate } from 'react-router-dom'
+import FieldError from '../components/FieldError'
 import { errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { errorProps } from '../lib/fieldError'
 
 const schema = z.object({
   email: z.string().email('Enter your email, like name@example.com'),
@@ -53,11 +55,10 @@ export default function RegisterPage() {
             type="email"
             autoComplete="email"
             className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
+            {...errorProps('register-email', errors.email?.message)}
             {...register('email')}
           />
-          {errors.email && (
-            <p className="text-sm text-red-600 mt-1">{errors.email.message}</p>
-          )}
+          <FieldError id="register-email" message={errors.email?.message} />
         </div>
         <div>
           <label htmlFor="register-password" className="block text-sm mb-1">Password</label>
@@ -66,13 +67,10 @@ export default function RegisterPage() {
             type="password"
             autoComplete="new-password"
             className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
+            {...errorProps('register-password', errors.password?.message)}
             {...register('password')}
           />
-          {errors.password && (
-            <p className="text-sm text-red-600 mt-1">
-              {errors.password.message}
-            </p>
-          )}
+          <FieldError id="register-password" message={errors.password?.message} />
         </div>
         <div>
           <label htmlFor="register-birth-year" className="block text-sm mb-1">Birth year</label>
@@ -82,9 +80,10 @@ export default function RegisterPage() {
             inputMode="numeric"
             autoComplete="bday-year"
             className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
+            {...errorProps('register-birth-year', errors.dob_year?.message)}
             {...register('dob_year', { valueAsNumber: true })}
           />
-          {errors.dob_year && <p className="text-sm text-red-600 mt-1">{errors.dob_year.message}</p>}
+          <FieldError id="register-birth-year" message={errors.dob_year?.message} />
         </div>
         <div>
           <label htmlFor="register-name" className="block text-sm mb-1">Display name (optional)</label>
@@ -95,7 +94,7 @@ export default function RegisterPage() {
             {...register('display_name')}
           />
         </div>
-        {err && <p className="text-sm text-red-600">{err}</p>}
+        {err && <p role="alert" className="text-sm text-red-600">{err}</p>}
         <button
           type="submit"
           disabled={isSubmitting}

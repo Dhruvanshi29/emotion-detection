@@ -68,6 +68,7 @@ export default function ChatPage() {
   const [input, setInput] = useDraft(`${user?.id}:chat:${activeId ?? 'new'}`, '')
   const [pending, setPending] = useState<Pending | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [spoken, setSpoken] = useState('')
   const [listOpen, setListOpen] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -125,6 +126,13 @@ export default function ChatPage() {
     boxRef.current?.scrollTo({ top: boxRef.current.scrollHeight })
   }, [slot, messages.length, sending?.reply])
 
+  // Long enough to be picked up, then gone, so nobody meets the same reply twice while reading the page.
+  useEffect(() => {
+    if (!spoken) return
+    const timer = window.setTimeout(() => setSpoken(''), 5_000)
+    return () => window.clearTimeout(timer)
+  }, [spoken])
+
   const send = useMutation({
     mutationFn: async ({ content }: { content: string; slot: string }) => {
       const response = await authorizedFetch('/chat/message/stream', {
@@ -145,6 +153,7 @@ export default function ChatPage() {
     },
     onSuccess: async (data, sent) => {
       const id = data.conversation_id
+      if (slotRef.current === sent.slot) setSpoken(`Saaya: ${data.text}${data.risk_level === 'high' ? ' Numbers you can call right now are in the conversation.' : ''}`)
       await qc.fetchQuery({ queryKey: ['conversation', id], queryFn: () => loadConversation(id), staleTime: 0 }).catch(() => {})
       // Follow the new conversation only if they are still looking at it.
       if (slotRef.current === sent.slot) setParams({ c: id }, { replace: true })
@@ -152,6 +161,7 @@ export default function ChatPage() {
     },
     onError: (e, sent) => {
       setPending(null)
+      setSpoken('')
       // `fetch` reports a lost connection as a bare TypeError.
       setError(e instanceof TypeError ? 'Could not reach Saaya. Your message is still here to send again.' : e.message)
       if (slotRef.current === sent.slot) setInput(input || sent.content)
@@ -167,6 +177,7 @@ export default function ChatPage() {
     if (!content || send.isPending) return
     setInput(null)
     setError(null)
+    setSpoken('Saaya is thinking…')
     setPending({ slot, content, reply: '', before: stored.length })
     send.mutate({ content, slot })
   }
@@ -175,6 +186,7 @@ export default function ChatPage() {
     setParams(id ? { c: id } : {}, { replace })
     if (!id) setDraft((n) => n + 1)
     setError(null)
+    setSpoken('')
     setListOpen(false)
   }
 
@@ -208,7 +220,7 @@ export default function ChatPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl h-[calc(100vh-132px)] max-[820px]:h-[calc(100dvh-190px)] min-h-[420px] flex sm:gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 overflow-hidden">
+    <div className="writing-panel mx-auto max-w-6xl h-[calc(100vh-132px)] max-[820px]:h-[calc(100dvh-190px)] min-h-[420px] flex sm:gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 overflow-hidden">
       {/* Sidebar */}
       <aside className={`${listOpen ? 'flex w-full' : 'hidden'} sm:flex sm:w-60 shrink-0 py-4 flex-col sm:border-r border-slate-200 dark:border-slate-800 px-3`}>
         <button
@@ -263,6 +275,7 @@ export default function ChatPage() {
 
       {/* Main */}
       <section className={`${listOpen ? 'hidden sm:flex' : 'flex'} flex-1 flex-col min-w-0`}>
+        <h1 className="sr-only">Chat with Saaya</h1>
         <div className={`${activeId ? 'flex' : 'flex sm:hidden'} items-center gap-2 border-b border-slate-200 px-2 dark:border-slate-800`}>
           <button type="button" onClick={() => setListOpen(true)} className="sm:hidden px-1 py-2.5 text-sm">
             ☰ Conversations
@@ -282,7 +295,6 @@ export default function ChatPage() {
         <div
           ref={boxRef}
           className="flex-1 overflow-y-auto py-4 space-y-3 px-2"
-          aria-live="polite"
         >
           {messages.map((m, i) => (
             <Fragment key={m.id ?? i}>
@@ -299,6 +311,7 @@ export default function ChatPage() {
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100')
                   }
                 >
+                  <span className="sr-only">{m.role === 'user' ? 'You: ' : 'Saaya: '}</span>
                   {m.content}
                   {m.role === 'user' && m.id && EMOTION_EMOJI[emotionOf.get(m.id) ?? ''] && (
                     <div className="mt-1 text-xs capitalize text-white/80">
@@ -316,6 +329,8 @@ export default function ChatPage() {
             <div className="text-sm text-slate-500 italic px-2">Thinking…</div>
           )}
         </div>
+        {/* Reads each reply once, when it is whole. The list itself would repeat it, and read old chats aloud. */}
+        <p role="status" className="sr-only">{spoken}</p>
         {error && (
           <div role="alert" className="mx-2 rounded-md border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-200">
             {error}

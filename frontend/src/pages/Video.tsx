@@ -65,7 +65,7 @@ function clock(seconds: number): string {
 export default function VideoPage() {
   const { user } = useAuth()
   const qc = useQueryClient()
-  const [phase, setPhase] = useState<'idle' | 'loading' | 'running' | 'saving'>('idle')
+  const [phase, setPhase] = useState<'idle' | 'asking' | 'loading' | 'running' | 'saving'>('idle')
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<FacialAnalyzeResponse | null>(null)
   const [elapsed, setElapsed] = useState(0)
@@ -116,7 +116,7 @@ export default function VideoPage() {
     setMoments([])
     setLive(NOTHING_YET)
     setElapsed(0)
-    setPhase('loading')
+    setPhase('asking')
 
     // Load the model while the person answers the camera prompt.
     const loading = loadFaceEngine()
@@ -142,6 +142,7 @@ export default function VideoPage() {
     })
 
     try {
+      setPhase('loading')
       video.srcObject = session.stream
       await video.play()
       const engine = await loading
@@ -259,13 +260,15 @@ export default function VideoPage() {
 
   const running = phase === 'running'
   const current = live.scores ? dominant(live.scores) : null
-  const hint = !running
-    ? null
-    : live.dark
-      ? 'It is quite dark. More light will help.'
-      : !live.face
-        ? 'No face in view. Move so your face is in the frame.'
-        : null
+  const hint = phase === 'loading'
+    ? 'The camera is on. Getting the face reader ready. The first time can take a while on a slow connection.'
+    : !running
+      ? null
+      : live.dark
+        ? 'It is quite dark. More light will help.'
+        : !live.face
+          ? 'No face in view. Move so your face is in the frame.'
+          : null
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
@@ -284,12 +287,14 @@ export default function VideoPage() {
             {running && <canvas ref={overlayRef} aria-hidden="true" className="absolute inset-0 h-full w-full object-cover" />}
           </div>
           {!running && (
-            <p className="absolute inset-0 grid place-content-center px-6 text-center text-sm text-white/80">
-              {phase === 'loading'
-                ? 'Getting ready. Allow the camera if your browser asks…'
-                : phase === 'saving'
-                  ? 'Saving…'
-                  : 'The camera is off.'}
+            <p className="absolute inset-0 grid place-content-center bg-black/60 px-6 text-center text-sm text-white">
+              {phase === 'asking'
+                ? 'Allow the camera if your browser asks…'
+                : phase === 'loading'
+                  ? 'Camera on. Getting ready…'
+                  : phase === 'saving'
+                    ? 'Saving…'
+                    : 'The camera is off.'}
             </p>
           )}
           {running && (
@@ -304,7 +309,7 @@ export default function VideoPage() {
             <span className="text-4xl" aria-hidden="true">{current ? EMOTION_EMOJI[current] : '·'}</span>
             <div>
               <div className="text-xs text-slate-500">Your expression right now</div>
-              <div className="font-semibold capitalize">{current ?? (running ? 'Looking…' : 'Not started')}</div>
+              <div className="font-semibold capitalize">{current ?? (running ? 'Looking…' : phase === 'loading' ? 'Getting ready…' : 'Not started')}</div>
             </div>
           </div>
           <EmotionBars scores={live.scores ?? {}} live />
@@ -331,7 +336,7 @@ export default function VideoPage() {
                 disabled={phase !== 'idle'}
                 className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700 disabled:opacity-50"
               >
-                {phase === 'loading' ? 'Starting…' : phase === 'saving' ? 'Saving…' : 'Start camera'}
+                {phase === 'asking' || phase === 'loading' ? 'Starting…' : phase === 'saving' ? 'Saving…' : 'Start camera'}
               </button>
             )}
           </div>

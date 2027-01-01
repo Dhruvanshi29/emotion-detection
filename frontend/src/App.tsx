@@ -85,17 +85,34 @@ const TITLES: Record<string, string> = {
   ...Object.fromEntries([...mainNav, ...moreNav, ...accountNav].map((item) => [item.to, item.label])),
 }
 
-/** A new page starts at its top and names the browser tab. Back keeps its place. */
+/**
+ * A new page starts at its top and names the browser tab. Back keeps its place.
+ * Returns the name to read aloud, since a screen reader does not notice the change by itself.
+ */
 function usePageChange() {
   const { pathname } = useLocation()
   const how = useNavigationType()
+  const [arrived, setArrived] = useState('')
+  const shown = useRef(pathname)
   useEffect(() => {
     const title = TITLES[pathname] ?? (pathname.startsWith('/therapists/') ? 'Find a therapist' : null)
     document.title = title ? `${title} · Saaya` : 'Saaya — room to breathe'
     if (how !== 'POP') window.scrollTo({ top: 0, behavior: 'instant' })
+    if (shown.current !== pathname) {
+      shown.current = pathname
+      setArrived(title ?? 'Saaya home')
+      // Tab then carries on from the new page, not from the link that led here.
+      document.getElementById('main')?.focus({ preventScroll: true })
+    }
     // Only a change of page counts: a filter or an open chat must not jump.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname])
+  return arrived
+}
+
+/** First stop for the Tab key: past the menu, straight to the page. */
+function SkipLink() {
+  return <a href="#main" className="skip-link">Skip to content</a>
 }
 
 function RequireAuth({ children }: { children: ReactElement }) {
@@ -119,6 +136,7 @@ function PublicLayout() {
   const { user } = useAuth()
   return (
     <div className="public-layout">
+      <SkipLink />
       <header className="public-header">
         <div className="public-header__inner">
           <Brand />
@@ -133,7 +151,7 @@ function PublicLayout() {
           </nav>
         </div>
       </header>
-      <main><Outlet /></main>
+      <main id="main" tabIndex={-1}><Suspense fallback={<LoadingScreen />}><Outlet /></Suspense></main>
       <footer className="public-footer">
         <Brand />
         <p>Emotional support for everyday life. Not a replacement for professional care.</p>
@@ -203,8 +221,9 @@ function NoticeToast() {
 function OnboardingLayout() {
   return (
     <div className="onboarding-layout">
+      <SkipLink />
       <header className="app-header"><Brand /><HelpButton /></header>
-      <main className="app-content"><Outlet /></main>
+      <main id="main" tabIndex={-1} className="app-content"><Suspense fallback={<PageSkeleton />}><Outlet /></Suspense></main>
     </div>
   )
 }
@@ -231,6 +250,7 @@ function AppShell() {
 
   return (
     <div className={`app-shell ${collapsed ? 'app-shell--collapsed' : ''}`}>
+      <SkipLink />
       <aside className="app-sidebar">
         <div className="app-sidebar__top">
           <Brand compact={collapsed} />
@@ -263,7 +283,7 @@ function AppShell() {
             </div>
           </div>
         </header>
-        <main className="app-content"><Suspense fallback={<PageSkeleton />}><Outlet /></Suspense></main>
+        <main id="main" tabIndex={-1} className="app-content"><Suspense fallback={<PageSkeleton />}><Outlet /></Suspense></main>
       </div>
       <NoticeToast />
       <NotificationToast latest={notifications.data?.items[0]} ready={notifications.isSuccess} />
@@ -326,8 +346,10 @@ function NotFound() {
 }
 
 export default function App() {
-  usePageChange()
+  const arrived = usePageChange()
   return (
+    <>
+    <p role="status" className="sr-only">{arrived}</p>
     <Suspense fallback={<LoadingScreen />}>
       <Routes>
         <Route element={<PublicLayout />}><Route path="/" element={<Home />} /><Route path="/login" element={<LoginPage />} /><Route path="/register" element={<RegisterPage />} /><Route path="/forgot-password" element={<ForgotPasswordPage />} /><Route path="/reset-password" element={<ResetPasswordPage />} /><Route path="/verify-email" element={<VerifyEmailPage />} /><Route path="/privacy-policy" element={<PrivacyPolicyPage />} /><Route path="/terms" element={<TermsPage />} /><Route path="/contact" element={<ContactPage />} /></Route>
@@ -338,5 +360,6 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>
+    </>
   )
 }

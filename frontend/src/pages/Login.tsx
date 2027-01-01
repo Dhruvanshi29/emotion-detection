@@ -3,8 +3,10 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
+import FieldError from '../components/FieldError'
 import { errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { errorProps } from '../lib/fieldError'
 import { googleAuthConfigured } from '../lib/googleAuth'
 
 const schema = z.object({
@@ -59,11 +61,10 @@ export default function LoginPage() {
             type="email"
             autoComplete="email"
             className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
+            {...errorProps('login-email', errors.email?.message)}
             {...register('email')}
           />
-          {errors.email && (
-            <p className="text-sm text-red-600 mt-1">{errors.email.message}</p>
-          )}
+          <FieldError id="login-email" message={errors.email?.message} />
         </div>
         <div>
           <div className="flex items-center justify-between"><label htmlFor="login-password" className="block text-sm mb-1">Password</label><Link to="/forgot-password" className="text-xs text-indigo-600 hover:underline">Forgot password?</Link></div>
@@ -72,13 +73,10 @@ export default function LoginPage() {
             type="password"
             autoComplete="current-password"
             className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
+            {...errorProps('login-password', errors.password?.message)}
             {...register('password')}
           />
-          {errors.password && (
-            <p className="text-sm text-red-600 mt-1">
-              {errors.password.message}
-            </p>
-          )}
+          <FieldError id="login-password" message={errors.password?.message} />
         </div>
         {needsCode && (
           <div>
@@ -91,13 +89,14 @@ export default function LoginPage() {
               maxLength={6}
               autoFocus
               className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 tracking-[0.25em]"
+              {...errorProps('login-code', errors.mfa_code?.message)}
               {...register('mfa_code')}
             />
             <p className="text-sm text-slate-500 mt-1">Your password is right. Enter the 6 digits from your authenticator app.</p>
-            {errors.mfa_code && <p className="text-sm text-red-600 mt-1">{errors.mfa_code.message}</p>}
+            <FieldError id="login-code" message={errors.mfa_code?.message} />
           </div>
         )}
-        {err && <p className="text-sm text-red-600">{err}</p>}
+        {err && <p role="alert" className="text-sm text-red-600">{err}</p>}
         <button
           type="submit"
           disabled={isSubmitting || googleBusy}

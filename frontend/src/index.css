@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
-/* Self-hosted so every OS shows the intended type, not a Times New Roman fallback (OFL, see public/fonts/OFL.txt). */
+/* Self-hosted so every OS shows the intended type, not a Times New Roman fallback (OFL, see public/fonts/OFL.txt).
+   Newsreader is fixed at its 36pt drawing: carrying every size more than doubled the download. */
 @font-face { font-family: 'Inter'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('/fonts/inter-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 @font-face { font-family: 'Inter'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('/fonts/inter-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: 'Newsreader'; font-style: italic; font-weight: 400 700; font-display: swap; src: url('/fonts/newsreader-latin-italic.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
@@ -79,6 +80,10 @@ button:disabled { cursor: not-allowed; }
 ::placeholder { color: var(--ink-soft) !important; opacity: .85 !important; }
 ::selection { background: #cbdccc; color: var(--forest-deep); }
 :focus-visible { outline: 3px solid var(--focus) !important; outline-offset: 3px; }
+/* Headings and pages take focus so a screen reader starts there, not because they can be used. */
+[tabindex="-1"]:focus-visible { outline: none !important; }
+.skip-link { position: fixed; z-index: 70; top: .6rem; left: .6rem; padding: .75rem 1rem; border-radius: .6rem; background: var(--ink); color: var(--cream); font-weight: 700; transform: translateY(-200%); }
+.skip-link:focus { transform: none; }
 
 h1, h2, h3 { text-wrap: balance; }
 .app-content h1, .app-content h2, .app-content h3, .public-layout h1, .public-layout h2, .public-layout h3, .not-found h1 { font-family: var(--serif); letter-spacing: -0.025em; }
@@ -248,7 +253,8 @@ h1, h2, h3 { text-wrap: balance; }
 .app-content h1 { color: var(--forest-deep); font-size: clamp(2rem,3vw,2.65rem); font-weight: 500; }
 .app-content h2 { color: var(--forest-deep); letter-spacing: -.015em; }
 .app-content [class*="rounded-lg"], .app-content [class*="rounded-xl"] { box-shadow: var(--shadow-sm); }
-.app-content [class*="border-slate"] { border-color: var(--line); }
+/* Inputs are left out: they need the darker edge set further down. */
+.app-content [class*="border-slate"]:not(input, select, textarea) { border-color: var(--line); }
 .app-content input, .app-content textarea, .app-content select { color: var(--ink); background-color: #fffefa; }
 /* 44px: the smallest target a thumb hits reliably. */
 .app-content :is(button, select, summary, input:not([type="checkbox"])) { min-height: 2.75rem; }
@@ -316,6 +322,8 @@ h1, h2, h3 { text-wrap: balance; }
   .mobile-more { position: fixed; z-index: 49; inset: auto .65rem 5.2rem; max-height: calc(100vh - 8rem); overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; padding: .6rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--paper); box-shadow: 0 14px 40px rgba(28,46,38,.2); }
   .mobile-more .app-nav__link { min-height: 2.9rem; border: 0; background: transparent; text-align: left; }
   .toast { bottom: 5.6rem; }
+  /* Keeps a field you move to clear of the menu at the bottom. */
+  html { scroll-padding-bottom: 6rem; }
   .dark .mobile-nav { background: rgba(23,43,36,.96); }.dark .mobile-nav a, .dark .mobile-nav button { color: var(--ink-soft); }
   .mobile-nav button { border: 0; background: transparent; }
   .mobile-nav a, .mobile-nav button { min-height: 3.2rem; display: grid; place-content: center; justify-items: center; gap: .16rem; border-radius: .7rem; color: var(--ink-soft); }
@@ -345,6 +353,14 @@ h1, h2, h3 { text-wrap: balance; }
 
 /* Smaller text makes iPhones zoom in when a field is tapped. */
 :is(input, select, textarea) { font-size: 1rem; }
+
+/* A phone with its keyboard open: the menu steps aside so the words and the Save or Send button fit.
+   It waits for the whole panel to lose focus, or the button would move as it is being tapped. */
+@media (max-width: 500px) and (max-height: 560px) {
+  .app-shell:has(.writing-panel:focus-within) :is(.mobile-nav, .mobile-more) { display: none; }
+  .app-content:has(.writing-panel:focus-within) { padding-block: .6rem; }
+  .writing-panel:focus-within { height: calc(100dvh - 88px); min-height: 0; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

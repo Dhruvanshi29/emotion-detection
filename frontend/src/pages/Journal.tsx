@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { HelpCard } from '../components/HelpLines'
 import { Skeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
@@ -171,8 +171,18 @@ export default function JournalPage() {
     deleteWithUndo({ id: entry.id, path: `/journal/${entry.id}`, text: 'Journal entry deleted.', onDone: () => void qc.invalidateQueries({ queryKey: ['journal', 'list'] }) })
   }
 
+  const entriesButton = (
+    <button
+      type="button"
+      onClick={() => setListOpen(true)}
+      className="sm:hidden mb-4 self-start rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700"
+    >
+      ☰ Your entries
+    </button>
+  )
+
   return (
-    <div className="mx-auto max-w-6xl h-[calc(100vh-132px)] max-[820px]:h-[calc(100dvh-190px)] min-h-[420px] flex sm:gap-2">
+    <div className="writing-panel mx-auto max-w-6xl h-[calc(100vh-132px)] max-[820px]:h-[calc(100dvh-190px)] min-h-[420px] flex sm:gap-2">
       {/* Sidebar: entry list */}
       <aside className={`${listOpen ? 'flex w-full' : 'hidden'} sm:flex sm:w-64 shrink-0 py-4 flex-col sm:border-r border-slate-200 dark:border-slate-800 sm:pr-3`}>
         <button
@@ -231,16 +241,10 @@ export default function JournalPage() {
       </aside>
 
       {/* Main */}
-      <section className={`${listOpen ? 'hidden sm:flex' : 'flex'} flex-1 flex-col min-w-0 py-4 overflow-y-auto`}>
-        <button
-          type="button"
-          onClick={() => setListOpen(true)}
-          className="sm:hidden mb-4 self-start rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700"
-        >
-          ☰ Your entries
-        </button>
+      <section className={`${listOpen ? 'hidden sm:flex' : 'flex'} flex-1 flex-col min-w-0 py-4`}>
         {mode === 'compose' ? (
           <ComposePanel
+            top={entriesButton}
             editing={!!editingId}
             draft={draft}
             setDraft={setDraft}
@@ -249,20 +253,23 @@ export default function JournalPage() {
             error={create.isError ? errorMessage(create.error, 'Could not save your entry.') : null}
           />
         ) : (
-          <ViewPanel
-            entry={detail.data}
-            loading={detail.isLoading}
-            error={detail.isError}
-            analyzing={analyze.isPending}
-            actionError={
-              analyze.isError
-                ? errorMessage(analyze.error, 'A new reflection could not be made.')
-                : null
-            }
-            onAnalyze={() => analyze.mutate()}
-            onDelete={() => detail.data && removeEntry(detail.data)}
-            onEdit={() => detail.data && editEntry(detail.data)}
-          />
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            {entriesButton}
+            <ViewPanel
+              entry={detail.data}
+              loading={detail.isLoading}
+              error={detail.isError}
+              analyzing={analyze.isPending}
+              actionError={
+                analyze.isError
+                  ? errorMessage(analyze.error, 'A new reflection could not be made.')
+                  : null
+              }
+              onAnalyze={() => analyze.mutate()}
+              onDelete={() => detail.data && removeEntry(detail.data)}
+              onEdit={() => detail.data && editEntry(detail.data)}
+            />
+          </div>
         )}
       </section>
     </div>
@@ -270,6 +277,7 @@ export default function JournalPage() {
 }
 
 function ComposePanel(props: {
+  top: ReactNode
   editing: boolean
   draft: Draft
   setDraft: (draft: Draft | null) => void
@@ -278,6 +286,7 @@ function ComposePanel(props: {
   error: string | null
 }) {
   const {
+    top,
     draft,
     setDraft,
     onSubmit,
@@ -290,7 +299,9 @@ function ComposePanel(props: {
   const canSubmit = content.trim().length > 0 && !submitting
 
   return (
-    <div className="px-2 max-w-3xl w-full mx-auto">
+    <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-4">
+      {top}
       <h1 className="text-2xl font-semibold mb-2">{editing ? 'Shape this entry' : 'What is on your mind?'}</h1>
       <p className="text-sm text-slate-500 mb-4">
         Start anywhere. A sentence is enough. Saaya can offer a gentle
@@ -363,9 +374,10 @@ function ComposePanel(props: {
         </div>
 
       </div>
+      </div>
 
-      {/* Stays at the bottom of the panel, however long the entry gets. */}
-      <div className="sticky -bottom-4 -mx-2 mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200 bg-[#f7f4ec] px-2 py-3 dark:border-slate-800 dark:bg-[#10201b]">
+      {/* Below the scrolling part, not over it: laid on top it hid the line being typed. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200 px-2 pt-3 dark:border-slate-800">
         <button
           type="button"
           onClick={onSubmit}

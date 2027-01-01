@@ -53,4 +53,5 @@ test('a wrong email is pointed out on leaving the field', async ({ page }) => {
   await page.getByLabel('Email').fill('sam')
   await page.getByLabel('Password').focus()
   await expect(page.getByText('Enter your email, like name@example.com')).toBeVisible()
+  await expect(page.getByLabel('Email')).toHaveAccessibleDescription('Enter your email, like name@example.com')
 })

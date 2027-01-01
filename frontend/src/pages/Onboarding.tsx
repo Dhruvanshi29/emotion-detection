@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -21,6 +21,16 @@ export default function OnboardingPage() {
   const { step, goals, mic, camera, memory } = saved
   const [busy, setBusy] = useState(false)
   const { error, run } = useAction()
+
+  // Start each step at its heading. Focus used to stay on the button, which had
+  // turned into "Finish", past the privacy choices.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const shownStep = useRef(step)
+  useEffect(() => {
+    if (shownStep.current === step) return
+    shownStep.current = step
+    heading.current?.focus()
+  }, [step])
 
   /** Skipping saves what was chosen so far, so anything not ticked stays off. */
   async function finish() {
@@ -50,7 +60,7 @@ export default function OnboardingPage() {
       </div>
       {step === 0 ? (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
-          <h2 className="text-xl font-semibold">What would feel supportive?</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-xl font-semibold">What would feel supportive?</h2>
           <p className="text-sm text-slate-500 mt-1 mb-5">Choose any that resonate—or choose none.</p>
           <div className="grid sm:grid-cols-2 gap-3">
             {GOALS.map(([value, label]) => (
@@ -63,7 +73,7 @@ export default function OnboardingPage() {
         </section>
       ) : (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-          <h2 className="text-xl font-semibold">You stay in control</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-xl font-semibold">You stay in control</h2>
           <p className="text-sm text-slate-500">These optional permissions are off unless you choose them.</p>
           <label className="flex items-start gap-3 rounded-lg bg-slate-50 dark:bg-slate-800 p-4"><input type="checkbox" checked={memory} onChange={(e) => setSaved({ ...saved, memory: e.target.checked })} /><span><strong className="block text-sm">Helpful memory</strong><small className="text-slate-500">Remember details you intentionally share so conversations feel connected.</small></span></label>
           <label className="flex items-start gap-3 rounded-lg bg-slate-50 dark:bg-slate-800 p-4"><input type="checkbox" checked={mic} onChange={(e) => setSaved({ ...saved, mic: e.target.checked })} /><span><strong className="block text-sm">Voice reflections</strong><small className="text-slate-500">Allow microphone access only when you start a voice reflection.</small></span></label>
