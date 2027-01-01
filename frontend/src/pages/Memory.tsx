@@ -1,6 +1,8 @@
-import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
+import { Skeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
+import { deleteWithUndo, notify, useHidden } from '../lib/notice'
 import { useAction } from '../lib/useAction'
 
 type Memory = {
@@ -54,12 +56,16 @@ export default function MemoryPage() {
       return r.data.items
     },
   })
-  const memories = memoryQuery.data ?? []
+  const qc = useQueryClient()
+  const hidden = useHidden()
+  const memories = (memoryQuery.data ?? []).filter((m) => !hidden.has(m.id))
   const loading = memoryQuery.isPending
   const action = useAction()
   const error = action.error ?? (memoryQuery.error ? errorMessage(memoryQuery.error, 'Failed to load') : null)
 
   // Create form
+  const [editing, setEditing] = useState<Memory | null>(null)
+  const titleRef = useRef<HTMLInputElement>(null)
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [kind, setKind] = useState('custom')
@@ -68,7 +74,8 @@ export default function MemoryPage() {
 
   // Search
   const [query, setQuery] = useState('')
-  const [hits, setHits] = useState<Hit[] | null>(null)
+  const [found, setHits] = useState<Hit[] | null>(null)
+  const hits = found && found.filter((h) => !hidden.has(h.memory.id))
   const [searching, setSearching] = useState(false)
 
   // Extract
@@ -80,19 +87,32 @@ export default function MemoryPage() {
     await memoryQuery.refetch()
   }
 
-  async function submitCreate() {
+  function startEdit(m: Memory) {
+    setEditing(m)
+    setTitle(m.title)
+    setContent(m.content)
+    setKind(m.kind)
+    setPinned(m.pinned)
+    titleRef.current?.focus()
+  }
+
+  function resetForm() {
+    setEditing(null)
+    setTitle('')
+    setContent('')
+    setKind('custom')
+    setPinned(false)
+  }
+
+  async function submit() {
     if (!title.trim() || !content.trim()) return
     setBusy(true)
     await action.run(async () => {
-      await api.post('/memory', {
-        kind,
-        title: title.trim(),
-        content: content.trim(),
-        pinned,
-      })
-      setTitle('')
-      setContent('')
-      setPinned(false)
+      const body = { kind, title: title.trim(), content: content.trim(), pinned }
+      if (editing) await api.patch(`/memory/${editing.id}`, body)
+      else await api.post('/memory', body)
+      notify(editing ? 'Memory changed.' : 'Memory saved.')
+      resetForm()
       await load()
     }, 'That memory could not be saved.')
     setBusy(false)
@@ -103,12 +123,9 @@ export default function MemoryPage() {
     await load()
   }
 
-  async function removeMemory(m: Memory) {
-    if (!window.confirm(`Delete "${m.title}"?`)) return
-    if (await action.run(() => api.delete(`/memory/${m.id}`), 'That memory could not be deleted.')) {
-      setHits((prev) => prev && prev.filter((h) => h.memory.id !== m.id))
-    }
-    await load()
+  function removeMemory(m: Memory) {
+    if (editing?.id === m.id) resetForm()
+    deleteWithUndo({ id: m.id, path: `/memory/${m.id}`, text: `“${m.title}” deleted.`, onDone: () => void qc.invalidateQueries({ queryKey: ['memory'] }) })
   }
 
   async function deleteAll() {
@@ -156,23 +173,18 @@ export default function MemoryPage() {
       source: 'auto',
       importance: c.confidence,
     }), 'That memory could not be saved.')
-    if (saved) setCandidates((prev) => prev && prev.filter((x) => x !== c))
+    if (saved) {
+      setCandidates((prev) => prev && prev.filter((x) => x !== c))
+      notify('Memory saved.')
+    }
     await load()
   }
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8">
-      <div className="flex items-baseline justify-between mb-1">
-        <h1 className="text-2xl font-semibold">What Saaya remembers</h1>
-        <button
-          onClick={() => void deleteAll()}
-          className="text-xs uppercase rounded-md border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-3 py-1 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-        >
-          Delete all
-        </button>
-      </div>
+      <h1 className="text-2xl font-semibold mb-1">What Saaya remembers</h1>
       <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
-        Notes the companion remembers about you. You are always in control —
+        Notes Saaya keeps about you. You are always in control —
         pin what matters, edit anything, or wipe it all.
       </p>
 
@@ -186,49 +198,67 @@ export default function MemoryPage() {
         <section>
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 mb-6">
             <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-              Add memory
+              {editing ? 'Edit memory' : 'Add memory'}
             </h2>
             <div className="space-y-3">
-              <input
-                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
-                placeholder="Short title"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-              <textarea
-                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
-                rows={3}
-                placeholder="Content"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-              />
-              <div className="flex items-center gap-3">
-                <select
-                  aria-label="Kind of memory"
-                  className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
-                  value={kind}
-                  onChange={(e) => setKind(e.target.value)}
-                >
-                  {KINDS.map((k) => (
-                    <option key={k.value} value={k.value}>
-                      {k.label}
-                    </option>
-                  ))}
-                </select>
-                <label className="flex items-center gap-2 text-sm">
+              <div>
+                <label htmlFor="memory-title" className="mb-1 block text-sm">Title</label>
+                <input
+                  id="memory-title"
+                  maxLength={160}
+                  ref={titleRef}
+                  className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
+                  placeholder="Evening walks help"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="memory-content" className="mb-1 block text-sm">What to remember</label>
+                <textarea
+                  id="memory-content"
+                  className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
+                  rows={3}
+                  placeholder="A short walk after dinner helps me sleep."
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label htmlFor="memory-kind" className="mb-1 block text-sm">Kind</label>
+                  <select
+                    id="memory-kind"
+                    className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
+                    value={kind}
+                    onChange={(e) => setKind(e.target.value)}
+                  >
+                    {KINDS.map((k) => (
+                      <option key={k.value} value={k.value}>
+                        {k.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <label className="flex min-h-11 items-center gap-2 text-sm">
                   <input
                     type="checkbox"
                     checked={pinned}
                     onChange={(e) => setPinned(e.target.checked)}
                   />
-                  Pinned
+                  Keep at the top
                 </label>
+                {editing && (
+                  <button type="button" onClick={resetForm} className="ml-auto rounded-md border border-slate-300 px-4 py-2 text-sm dark:border-slate-700">
+                    Cancel
+                  </button>
+                )}
                 <button
-                  onClick={() => void submitCreate()}
+                  onClick={() => void submit()}
                   disabled={busy || !title.trim() || !content.trim()}
-                  className="ml-auto rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm px-4 py-2"
+                  className={`${editing ? '' : 'ml-auto'} rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm px-4 py-2`}
                 >
-                  {busy ? 'Saving…' : 'Add'}
+                  {busy ? 'Saving…' : editing ? 'Save changes' : 'Add memory'}
                 </button>
               </div>
             </div>
@@ -238,10 +268,10 @@ export default function MemoryPage() {
             Saved memories ({memories.length})
           </h2>
           {loading ? (
-            <div className="text-sm text-slate-500">Loading…</div>
+            <Skeleton />
           ) : memories.length === 0 ? (
             <div className="text-sm text-slate-500 italic">
-              Nothing here yet. Add a memory or extract from a message below.
+              Nothing here yet. Add a memory or find some in your own text.
             </div>
           ) : (
             <ul className="space-y-2">
@@ -263,9 +293,6 @@ export default function MemoryPage() {
                             pinned
                           </span>
                         )}
-                        <span className="text-xs text-slate-500">
-                          importance {Math.round(m.importance * 100)}%
-                        </span>
                       </div>
                       <div className="font-medium mt-1">{m.title}</div>
                       <div className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
@@ -292,7 +319,14 @@ export default function MemoryPage() {
                         {m.pinned ? 'Unpin' : 'Pin'}
                       </button>
                       <button
-                        onClick={() => void removeMemory(m)}
+                        onClick={() => startEdit(m)}
+                        aria-label={`Edit ${m.title}`}
+                        className="text-sm rounded-full border border-slate-300 dark:border-slate-700 px-4 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        onClick={() => removeMemory(m)}
                         className="text-sm rounded-full border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-4 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                       >
                         Delete
@@ -312,7 +346,8 @@ export default function MemoryPage() {
             </h2>
             <div className="flex gap-2">
               <input
-                className="flex-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
+                className="min-w-0 flex-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
+                aria-label="Search your memories"
                 placeholder="What are you looking for?"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -321,9 +356,9 @@ export default function MemoryPage() {
               <button
                 onClick={() => void runSearch()}
                 disabled={searching || !query.trim()}
-                className="rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm px-3 py-2"
+                className="rounded-md border border-slate-300 px-3 py-2 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
               >
-                {searching ? '…' : 'Go'}
+                {searching ? 'Searching…' : 'Search'}
               </button>
             </div>
             {hits && (
@@ -343,14 +378,6 @@ export default function MemoryPage() {
                         <div className="text-xs text-slate-500 line-clamp-2">
                           {h.memory.content}
                         </div>
-                        <div className="flex items-center justify-between mt-1">
-                          <span className="text-xs text-slate-500">
-                            score {h.score.toFixed(2)}
-                          </span>
-                          <span className="text-xs text-slate-500">
-                            {h.reasons.join(' · ')}
-                          </span>
-                        </div>
                       </li>
                     ))}
                   </ul>
@@ -361,27 +388,28 @@ export default function MemoryPage() {
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4">
             <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-              Extract from text
+              Find memories in text
             </h2>
             <textarea
               className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
               rows={4}
-              placeholder="Paste a chat snippet or journal excerpt…"
+              aria-label="Text to look through"
+              placeholder="Paste part of a chat or journal entry…"
               value={extractText}
               onChange={(e) => setExtractText(e.target.value)}
             />
             <button
               onClick={() => void runExtract()}
               disabled={extracting || !extractText.trim()}
-              className="mt-2 rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm px-3 py-1.5"
+              className="mt-2 rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
             >
-              {extracting ? 'Analyzing…' : 'Suggest memories'}
+              {extracting ? 'Reading…' : 'Suggest memories'}
             </button>
             {candidates && (
               <div className="mt-3">
                 {candidates.length === 0 ? (
                   <div className="text-xs text-slate-500 italic">
-                    No candidates found in that text.
+                    Nothing to remember was found in that text.
                   </div>
                 ) : (
                   <ul className="space-y-2">
@@ -395,9 +423,6 @@ export default function MemoryPage() {
                             className={`text-xs uppercase rounded-full px-2 py-0.5 ${KIND_COLORS[c.kind] ?? ''}`}
                           >
                             {c.kind}
-                          </span>
-                          <span className="text-xs text-slate-500">
-                            {Math.round(c.confidence * 100)}%
                           </span>
                         </div>
                         <div className="text-sm font-medium mt-1">{c.title}</div>
@@ -417,6 +442,20 @@ export default function MemoryPage() {
           </div>
         </aside>
       </div>
+
+      {memories.length > 0 && (
+        <section className="mt-10 border-t border-slate-200 pt-6 dark:border-slate-800">
+          <h2 className="font-medium">Start over</h2>
+          <p className="mt-1 mb-3 text-sm text-slate-600 dark:text-slate-400">This removes every memory for good. Your chats and journal stay.</p>
+          <button
+            type="button"
+            onClick={() => void deleteAll()}
+            className="rounded-md border border-rose-300 px-4 py-2 text-sm text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/30"
+          >
+            Delete all memories
+          </button>
+        </section>
+      )}
     </div>
   )
 }

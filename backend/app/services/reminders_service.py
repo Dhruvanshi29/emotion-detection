@@ -189,6 +189,10 @@ async def update_reminder(
             schedule_changed = True
         setattr(reminder, k, v)
     if schedule_changed:
+        if reminder.recurrence == "once" and reminder.last_fired_at and "is_active" not in data:
+            # A one-time reminder that already went off was given a new time.
+            reminder.last_fired_at = None
+            reminder.is_active = True
         if reminder.is_active:
             await _apply_next_fire(reminder, from_utc=datetime.now(timezone.utc))
         else:

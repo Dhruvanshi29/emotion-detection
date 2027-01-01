@@ -1,6 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useRef, useState } from 'react'
+import { Skeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
+import { deleteWithUndo, notify, useHidden } from '../lib/notice'
+import { myTimeZone, nowIn, timeZones } from '../lib/timezone'
 import { useAction } from '../lib/useAction'
 
 type Reminder = {
@@ -45,7 +48,7 @@ type NotificationList = {
 }
 
 const KINDS = [
-  { value: 'chat_checkin', label: 'Chat check-in' },
+  { value: 'chat_checkin', label: 'Chat with Saaya' },
   { value: 'journal', label: 'Journal prompt' },
   { value: 'exercise', label: 'Wellness exercise' },
   { value: 'hydration', label: 'Hydration' },
@@ -60,14 +63,6 @@ const RECURRENCES = [
 
 const WEEKDAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S']
 const WEEKDAY_FULL = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-
-function browserTZ(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-  } catch {
-    return 'UTC'
-  }
-}
 
 function fmtWhen(iso: string | null): string {
   if (!iso) return '—'
@@ -86,7 +81,8 @@ export default function RemindersPage() {
       return { reminders: rl.data.items, notifications: nl.data.items, unread: nl.data.unread }
     },
   })
-  const reminders = dataQuery.data?.reminders ?? []
+  const hidden = useHidden()
+  const reminders = (dataQuery.data?.reminders ?? []).filter((r) => !hidden.has(r.id))
   const notifs = dataQuery.data?.notifications ?? []
   const unread = dataQuery.data?.unread ?? 0
   const loading = dataQuery.isPending
@@ -95,13 +91,15 @@ export default function RemindersPage() {
   const error = action.error ?? (dataQuery.error ? errorMessage(dataQuery.error, 'Failed to load') : null)
 
   // Form state
+  const [editing, setEditing] = useState<Reminder | null>(null)
+  const titleRef = useRef<HTMLInputElement>(null)
   const [title, setTitle] = useState('')
   const [message, setMessage] = useState('')
   const [kind, setKind] = useState('chat_checkin')
   const [recurrence, setRecurrence] = useState('daily')
   const [weekdays, setWeekdays] = useState<number[]>([0, 2, 4])
   const [timeOfDay, setTimeOfDay] = useState('09:00')
-  const [tz, setTz] = useState(browserTZ())
+  const [tz, setTz] = useState(myTimeZone)
   const [startDate, setStartDate] = useState('')
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -112,33 +110,55 @@ export default function RemindersPage() {
     await dataQuery.refetch()
   }
 
-  const canSubmit = useMemo(() => {
-    if (!title.trim() || !timeOfDay || !tz) return false
-    if (recurrence === 'weekly' && weekdays.length === 0) return false
-    if (recurrence === 'once' && !startDate) return false
-    return true
-  }, [title, timeOfDay, tz, recurrence, weekdays, startDate])
+  const inThePast = recurrence === 'once' && !!startDate && !!timeOfDay && `${startDate}T${timeOfDay}` <= nowIn(tz)
+  const canSubmit =
+    !!title.trim() && !!timeOfDay && !inThePast &&
+    (recurrence !== 'weekly' || weekdays.length > 0) &&
+    (recurrence !== 'once' || !!startDate)
+
+  function startEdit(r: Reminder) {
+    setEditing(r)
+    setTitle(r.title)
+    setMessage(r.message ?? '')
+    setKind(r.kind)
+    setRecurrence(r.recurrence)
+    setWeekdays(r.weekdays ?? [0, 2, 4])
+    setTimeOfDay(r.time_of_day)
+    setTz(r.timezone)
+    setStartDate(r.start_date ?? '')
+    setFormError(null)
+    titleRef.current?.focus()
+  }
+
+  function resetForm() {
+    setEditing(null)
+    setTitle('')
+    setMessage('')
+    setStartDate('')
+    setFormError(null)
+  }
 
   async function submit() {
     setBusy(true)
     setFormError(null)
     try {
-      const body: Record<string, unknown> = {
+      const body = {
         title: title.trim(),
         message: message.trim() || null,
         kind,
         recurrence,
         time_of_day: timeOfDay,
         timezone: tz,
+        weekdays: recurrence === 'weekly' ? weekdays : null,
+        start_date: recurrence === 'once' ? startDate : null,
       }
-      if (recurrence === 'weekly') body.weekdays = weekdays
-      if (recurrence === 'once') body.start_date = startDate
-      await api.post('/reminders', body)
-      setTitle('')
-      setMessage('')
+      if (editing) await api.patch(`/reminders/${editing.id}`, body)
+      else await api.post('/reminders', body)
+      notify(editing ? 'Reminder changed.' : 'Reminder added.')
+      resetForm()
       await load()
     } catch (e) {
-      setFormError(errorMessage(e, 'Could not create reminder.'))
+      setFormError(errorMessage(e, 'That reminder could not be saved.'))
     } finally {
       setBusy(false)
     }
@@ -149,10 +169,9 @@ export default function RemindersPage() {
     await load()
   }
 
-  async function removeReminder(r: Reminder) {
-    if (!window.confirm(`Delete "${r.title}"?`)) return
-    await action.run(() => api.delete(`/reminders/${r.id}`), 'That reminder could not be deleted.')
-    await load()
+  function removeReminder(r: Reminder) {
+    if (editing?.id === r.id) resetForm()
+    deleteWithUndo({ id: r.id, path: `/reminders/${r.id}`, text: `“${r.title}” deleted.`, onDone: () => void qc.invalidateQueries({ queryKey: ['reminders'] }) })
   }
 
   async function markRead(n: Notification) {
@@ -170,8 +189,8 @@ export default function RemindersPage() {
     <div className="mx-auto max-w-5xl px-4 py-8">
       <h1 className="text-2xl font-semibold mb-1">Gentle reminders</h1>
       <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
-        Gentle nudges for check-ins, journaling and wellness exercises.
-        Timezone-aware; you can pause any reminder at any time.
+        Gentle nudges to check in, write, or try a wellness exercise.
+        You can pause any reminder at any time.
       </p>
 
       {error && (
@@ -184,19 +203,22 @@ export default function RemindersPage() {
         <section>
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 mb-6">
             <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-              New reminder
+              {editing ? 'Edit reminder' : 'New reminder'}
             </h2>
             <div className="space-y-3">
               <input
                 className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
+                ref={titleRef}
                 aria-label="Title"
-                maxLength={200}
+                maxLength={120}
                 placeholder="Title (e.g. Evening reflection)"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
               <textarea
                 className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
+                aria-label="Message"
+                maxLength={2000}
                 placeholder="Optional message"
                 rows={2}
                 value={message}
@@ -251,13 +273,14 @@ export default function RemindersPage() {
                         aria-label={WEEKDAY_FULL[i]}
                         aria-pressed={weekdays.includes(i)}
                         className={
-                          'size-11 rounded-full text-sm border ' +
+                          'size-11 rounded-full text-sm leading-tight border ' +
                           (weekdays.includes(i)
                             ? 'bg-indigo-600 text-white border-indigo-600'
                             : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700')
                         }
                       >
                         {lbl}
+                        {weekdays.includes(i) && <span aria-hidden="true" className="block text-xs leading-none">✓</span>}
                       </button>
                     ))}
                   </div>
@@ -272,6 +295,7 @@ export default function RemindersPage() {
                   <input
                     id="reminders-date"
                     type="date"
+                    min={nowIn(tz).slice(0, 10)}
                     className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
@@ -292,28 +316,40 @@ export default function RemindersPage() {
                 </div>
                 <div>
                   <label htmlFor="reminders-timezone" className="text-xs uppercase text-slate-500">
-                    Timezone
+                    Time zone
                   </label>
-                  <input
+                  <select
                     id="reminders-timezone"
                     className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 text-sm"
                     value={tz}
                     onChange={(e) => setTz(e.target.value)}
-                  />
+                  >
+                    {timeZones(tz).map((zone) => (
+                      <option key={zone} value={zone}>
+                        {zone.replace(/_/g, ' ')}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
-              {formError && (
-                <div className="text-sm text-rose-600">{formError}</div>
-              )}
-              <button
-                type="button"
-                disabled={busy || !canSubmit}
-                onClick={() => void submit()}
-                className="rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm px-4 py-2"
-              >
-                {busy ? 'Saving…' : 'Add reminder'}
-              </button>
+              {inThePast && <p role="alert" className="text-sm text-rose-600">That time has passed. Please pick a later one.</p>}
+              {formError && <p role="alert" className="text-sm text-rose-600">{formError}</p>}
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={busy || !canSubmit}
+                  onClick={() => void submit()}
+                  className="rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm px-4 py-2"
+                >
+                  {busy ? 'Saving…' : editing ? 'Save changes' : 'Add reminder'}
+                </button>
+                {editing && (
+                  <button type="button" onClick={resetForm} className="rounded-md border border-slate-300 px-4 py-2 text-sm dark:border-slate-700">
+                    Cancel
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -321,7 +357,7 @@ export default function RemindersPage() {
             Your reminders ({reminders.length})
           </h2>
           {loading ? (
-            <div className="text-sm text-slate-500">Loading…</div>
+            <Skeleton />
           ) : reminders.length === 0 ? (
             <div className="text-sm text-slate-500 italic">
               No reminders yet. Create one above to start building a routine.
@@ -368,7 +404,14 @@ export default function RemindersPage() {
                       {r.is_active ? 'Pause' : 'Resume'}
                     </button>
                     <button
-                      onClick={() => void removeReminder(r)}
+                      onClick={() => startEdit(r)}
+                      aria-label={`Edit ${r.title}`}
+                      className="text-sm rounded-full border border-slate-300 dark:border-slate-700 px-4 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => removeReminder(r)}
                       className="text-sm rounded-full border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-4 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                     >
                       Delete

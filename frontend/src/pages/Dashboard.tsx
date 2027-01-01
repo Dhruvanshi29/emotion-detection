@@ -1,5 +1,6 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
+import { Skeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
 import { EMOTION_EMOJI } from '../lib/emotions'
 
@@ -71,6 +72,8 @@ const EMOTION_COLORS: Record<string, string> = {
   neutral: 'bg-slate-400',
 }
 
+const SOURCES: Record<string, string> = { adhoc: 'Mood check-ins', text: 'Mood check-ins', video: 'Face' }
+
 function StatCard({
   label,
   value,
@@ -134,7 +137,7 @@ function MoodSparkline({ points }: { points: TrendPoint[] }) {
 function EmotionDistribution({ counts }: { counts: Record<string, number> }) {
   const total = Object.values(counts).reduce((a, b) => a + b, 0)
   if (total === 0) {
-    return <div className="text-sm text-slate-500 italic">No signals yet.</div>
+    return <div className="text-sm text-slate-500 italic">Nothing yet.</div>
   }
   const entries = Object.entries(counts).sort((a, b) => b[1] - a[1])
   return (
@@ -171,7 +174,7 @@ function SentimentBar({ summary }: { summary: Summary }) {
     summary.sentiment_neutral_pct +
     summary.sentiment_negative_pct
   if (total === 0) {
-    return <div className="text-sm text-slate-500 italic">No signals yet.</div>
+    return <div className="text-sm text-slate-500 italic">Nothing yet.</div>
   }
   return (
     <div>
@@ -251,15 +254,12 @@ export default function DashboardPage() {
   // The tapped feeling lights up at once, before the server has answered.
   const chosen = checkIn.isPending ? checkIn.variables.mood : saved?.mood
 
-  const momentumLabel = useMemo(() => {
-    if (!trends) return null
-    return {
-      up: '↑ trending up',
-      down: '↓ trending down',
-      steady: '→ steady',
-      insufficient_data: 'not enough data',
-    }[trends.momentum]
-  }, [trends])
+  const momentumLabel = {
+    up: 'Your mood has been lifting.',
+    down: 'The last days look harder than the ones before.',
+    steady: 'Your mood has been about the same.',
+    insufficient_data: 'A few more days will show a direction.',
+  }[trends?.momentum ?? 'insufficient_data']
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
@@ -320,7 +320,7 @@ export default function DashboardPage() {
         </div>
       )}
       {loading && !summary && (
-        <div className="text-sm text-slate-500">Loading…</div>
+        <Skeleton />
       )}
 
       {summary && (
@@ -361,14 +361,14 @@ export default function DashboardPage() {
               <StatCard
                 label="Chat messages"
                 value={summary.total_chat_messages}
-                hint={`${summary.total_conversations} conversation(s)`}
+                hint={`in ${summary.total_conversations} conversation${summary.total_conversations === 1 ? '' : 's'}`}
               />
               <StatCard
                 label="Journal entries"
                 value={summary.total_journal_entries}
                 hint={
                   summary.average_journal_mood != null
-                    ? `avg self-mood ${summary.average_journal_mood.toFixed(1)}/5`
+                    ? `average mood ${summary.average_journal_mood.toFixed(1)} out of 5`
                     : undefined
                 }
               />
@@ -377,25 +377,25 @@ export default function DashboardPage() {
                 value={summary.total_wellness_sessions}
                 hint={
                   summary.average_exercise_rating != null
-                    ? `avg rating ${summary.average_exercise_rating.toFixed(1)}/5`
+                    ? `you rated them ${summary.average_exercise_rating.toFixed(1)} out of 5`
                     : undefined
                 }
               />
               <StatCard
-                label="Current streak"
-                value={`${summary.current_streak_days}d`}
-                hint={`longest ${summary.longest_streak_days}d`}
+                label="Days in a row"
+                value={summary.current_streak_days}
+                hint={`your longest: ${summary.longest_streak_days}`}
               />
               <StatCard
-                label="Voice analyses"
+                label="Voice reflections"
                 value={summary.total_voice_analyses}
               />
               <StatCard
-                label="Facial analyses"
+                label="Face reflections"
                 value={summary.total_facial_analyses}
               />
               <StatCard
-                label="Active reminders"
+                label="Reminders on"
                 value={summary.active_reminders}
                 hint={
                   summary.unread_notifications > 0
@@ -403,37 +403,29 @@ export default function DashboardPage() {
                     : undefined
                 }
               />
-              <StatCard label="Active goals" value={summary.active_goals} />
+              <StatCard label="Goals" value={summary.active_goals} />
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
                 <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-                  Sentiment mix
+                  How your words leaned
                 </h2>
                 <SentimentBar summary={summary} />
               </div>
 
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
                 <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-                  Mood trend
+                  Your mood, day by day
                 </h2>
                 {trends && trends.points.length > 0 ? (
                   <>
                     <MoodSparkline points={trends.points} />
-                    <div className="text-xs text-slate-500 mt-2 flex justify-between">
-                      <span>
-                        rolling 7d:{' '}
-                        {trends.rolling_mood_7d != null
-                          ? trends.rolling_mood_7d.toFixed(2)
-                          : '—'}
-                      </span>
-                      <span>{momentumLabel}</span>
-                    </div>
+                    <p className="mt-2 text-sm text-slate-500">{momentumLabel}</p>
                   </>
                 ) : (
                   <div className="text-sm text-slate-500 italic">
-                    No trend data yet.
+                    Your mood will show here after a few days.
                   </div>
                 )}
               </div>
@@ -442,13 +434,13 @@ export default function DashboardPage() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
                 <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-                  Signal distribution
+                  Feelings that came up
                 </h2>
                 {emotions && <EmotionDistribution counts={emotions.by_emotion} />}
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
                 <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-                  Where signals came from
+                  Where they came up
                 </h2>
                 {emotions && (
                   <ul className="text-sm space-y-1">
@@ -459,12 +451,12 @@ export default function DashboardPage() {
                           key={src}
                           className="flex items-center justify-between"
                         >
-                          <span className="capitalize">{src}</span>
+                          <span className="capitalize">{SOURCES[src] ?? src}</span>
                           <span className="text-slate-500">{n}</span>
                         </li>
                       ))}
                     {Object.keys(emotions.by_source).length === 0 && (
-                      <li className="text-slate-500 italic">No sources yet.</li>
+                      <li className="text-slate-500 italic">Nothing yet.</li>
                     )}
                   </ul>
                 )}
@@ -473,7 +465,7 @@ export default function DashboardPage() {
 
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
               <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-                Insights
+                What stands out
               </h2>
               {insights && insights.highlights.length > 0 ? (
                 <ul className="text-sm space-y-2 list-disc pl-5">

@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
+import { PageSkeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
+import { convertWeekMinute, isTimeZone, myTimeZone } from '../lib/timezone'
 
 type AvailabilitySlot = {
   weekday: number
@@ -55,9 +57,23 @@ const REPORT_KINDS = [
 ]
 
 function fmtMinute(m: number): string {
-  const h = Math.floor(m / 60)
-  const mm = String(m % 60).padStart(2, '0')
-  return `${String(h).padStart(2, '0')}:${mm}`
+  return `${String(Math.floor((m % 1440) / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+}
+
+/** Opening hours on the visitor's own clock, when we know the therapist's. */
+function localHours(slots: AvailabilitySlot[], zone: string | null) {
+  return slots
+    .map((slot) => {
+      const day = slot.weekday * 1440
+      const shift = (minute: number) => (isTimeZone(zone) ? convertWeekMinute(minute, zone, myTimeZone) : minute % (7 * 1440))
+      return { from: shift(day + slot.start_minute), to: shift(day + slot.end_minute) }
+    })
+    .sort((a, b) => a.from - b.from)
+    .map(({ from, to }) => {
+      const [first, last] = [Math.floor(from / 1440), Math.floor(to / 1440)]
+      const midnight = to % 1440 === 0
+      return { day: WEEKDAYS[first], hours: `${fmtMinute(from)} – ${first !== last && !midnight ? `${WEEKDAYS[last]} ` : ''}${fmtMinute(to)}` }
+    })
 }
 
 function fmtPrice(t: Detail): string {
@@ -70,6 +86,9 @@ function fmtPrice(t: Detail): string {
 
 export default function TherapistProfilePage() {
   const { slug } = useParams<{ slug: string }>()
+  // Back to the list with the same choices.
+  const search = (useLocation().state as { search?: string } | null)?.search
+  const back = `/therapists${search ? `?${search}` : ''}`
   const profileQuery = useQuery({
     queryKey: ['therapist', slug],
     enabled: !!slug,
@@ -114,7 +133,7 @@ export default function TherapistProfilePage() {
   }
 
   if (loading) {
-    return <div className="mx-auto max-w-4xl px-4 py-8 text-sm text-slate-500">Loading…</div>
+    return <PageSkeleton />
   }
   if (error || !data) {
     return (
@@ -122,7 +141,7 @@ export default function TherapistProfilePage() {
         <div className="rounded-md border border-rose-300 bg-rose-50 dark:bg-rose-950/30 dark:border-rose-800 p-4 text-sm text-rose-800 dark:text-rose-200">
           {error || 'Unknown error'}
         </div>
-        <Link to="/therapists" className="text-sm text-indigo-600 hover:underline mt-3 inline-block">
+        <Link to={back} className="text-sm text-indigo-600 hover:underline mt-3 inline-block">
           ← Back to directory
         </Link>
       </div>
@@ -131,7 +150,7 @@ export default function TherapistProfilePage() {
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-8">
-      <Link to="/therapists" className="text-sm text-indigo-600 hover:underline">
+      <Link to={back} className="text-sm text-indigo-600 hover:underline">
         ← Back to directory
       </Link>
 
@@ -163,6 +182,12 @@ export default function TherapistProfilePage() {
               {fmtPrice(data)} / session
             </span>
           </div>
+          {(data.contact_email || data.website_url) && (
+            <div className="mt-4 flex flex-wrap gap-3">
+              {data.contact_email && <a href={`mailto:${data.contact_email}`} className="button button--primary">Send an email</a>}
+              {data.website_url && <a href={data.website_url} target="_blank" rel="noreferrer" className="button button--ghost">Visit website</a>}
+            </div>
+          )}
         </div>
       </header>
 
@@ -208,18 +233,23 @@ export default function TherapistProfilePage() {
       </section>
 
       <section className="mt-6">
-        <h2 className="text-sm font-semibold uppercase text-slate-500">Availability (local to therapist)</h2>
+        <h2 className="text-sm font-semibold uppercase text-slate-500">Availability</h2>
         {data.availability.length === 0 ? (
           <div className="text-sm text-slate-500 mt-2 italic">Not published.</div>
         ) : (
-          <ul className="mt-2 text-sm space-y-1">
-            {data.availability.map((s, i) => (
-              <li key={i}>
-                <span className="inline-block w-12 font-medium">{WEEKDAYS[s.weekday]}</span>
-                {fmtMinute(s.start_minute)} – {fmtMinute(s.end_minute)}
-              </li>
-            ))}
-          </ul>
+          <>
+            <p className="mt-1 text-sm text-slate-500">
+              {isTimeZone(data.timezone) ? `Shown in your time (${myTimeZone.replace(/_/g, ' ')}).` : 'Shown in the therapist’s own time.'}
+            </p>
+            <ul className="mt-2 text-sm space-y-1">
+              {localHours(data.availability, data.timezone).map(({ day, hours }) => (
+                <li key={day + hours}>
+                  <span className="inline-block w-12 font-medium">{day}</span>
+                  {hours}
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </section>
 

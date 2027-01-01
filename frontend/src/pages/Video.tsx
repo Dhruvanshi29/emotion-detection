@@ -216,7 +216,7 @@ export default function VideoPage() {
     setPhase('saving')
     const seen = session.readings.length / session.frames
     const signals = [
-      seen > 0.8 ? 'Face visible for most of the check-in' : 'Face visible for part of the check-in',
+      seen > 0.8 ? 'Face visible for most of it' : 'Face visible for part of it',
       ...(session.darkFrames / session.frames > 0.5 ? ['Low light, so this reading is less reliable'] : []),
     ]
     try {
@@ -234,7 +234,7 @@ export default function VideoPage() {
       void qc.invalidateQueries({ queryKey: ['emotion'] })
       void qc.invalidateQueries({ queryKey: ['dashboard'] })
     } catch (e) {
-      setError(errorMessage(e, 'Your check-in could not be saved.'))
+      setError(errorMessage(e, 'Your reflection could not be saved.'))
     } finally {
       setPhase('idle')
     }
@@ -243,10 +243,10 @@ export default function VideoPage() {
   if (!consent) {
     return (
       <div className="mx-auto max-w-2xl px-4 py-12">
-        <h1 className="text-2xl font-semibold mb-3">A check-in on your terms</h1>
+        <h1 className="text-2xl font-semibold mb-3">A reflection on your terms</h1>
         <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-5 text-sm">
           <p className="mb-3">
-            The face check-in is off until you turn on <strong>camera consent</strong>.
+            The face reflection is off until you turn on <strong>camera consent</strong>.
             Your expression is read on this device, live.{' '}
             <strong>No video or images are ever uploaded</strong>, only the averaged
             result when you choose to save it.
@@ -269,7 +269,7 @@ export default function VideoPage() {
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
-      <h1 className="text-2xl font-semibold mb-2">A quiet face check-in</h1>
+      <h1 className="text-2xl font-semibold mb-2">A quiet face reflection</h1>
       <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
         See your expression read live, for as long as you like.{' '}
         <strong>Your video never leaves this browser.</strong> An expression is not
@@ -378,11 +378,11 @@ export default function VideoPage() {
       )}
 
       <section className="mt-8">
-        <h2 className="font-semibold">Recent face check-ins</h2>
+        <h2 className="font-semibold">Recent face reflections</h2>
         <p className="mt-1 text-sm text-slate-500">Only averaged results are kept, never photos or video.</p>
         <div className="mt-3 grid gap-2 sm:grid-cols-2">
-          {history.isError && <p className="text-sm text-red-600">Your earlier check-ins could not be loaded.</p>}
-          {history.data?.length === 0 && <p className="text-sm italic text-slate-500">No earlier face check-ins.</p>}
+          {history.isError && <p className="text-sm text-red-600">Your earlier reflections could not be loaded.</p>}
+          {history.data?.length === 0 && <p className="text-sm italic text-slate-500">No earlier face reflections.</p>}
           {history.data?.map((item) => (
             <article key={item.id} className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center gap-2">

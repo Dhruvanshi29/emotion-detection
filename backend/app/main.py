@@ -117,7 +117,9 @@ async def lifespan(_app: FastAPI):
             inserted = await wellness_service.ensure_seed(db)
             if inserted:
                 log.info("wellness: seeded %d exercises", inserted)
-            if not settings.is_production:
+            # Made-up people belong in the local file database only: a developer's
+            # machine can be pointed at the shared one that real visitors see.
+            if not settings.is_production and settings.database_url.startswith("sqlite"):
                 t_inserted = await therapist_service.ensure_seed(db)
                 if t_inserted:
                     log.info("therapists: seeded %d development professionals", t_inserted)

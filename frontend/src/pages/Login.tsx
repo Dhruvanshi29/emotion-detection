@@ -8,7 +8,7 @@ import { useAuth } from '../lib/auth'
 import { googleAuthConfigured } from '../lib/googleAuth'
 
 const schema = z.object({
-  email: z.string().email(),
+  email: z.string().email('Enter your email, like name@example.com'),
   password: z.string().min(8, 'At least 8 characters'),
   mfa_code: z.string().regex(/^\d{6}$/, 'Use the 6-digit code').optional().or(z.literal('')),
 })
@@ -23,12 +23,13 @@ export default function LoginPage() {
   const nav = useNavigate()
   const loc = useLocation() as { state?: { from?: string } }
   const [err, setErr] = useState<string | null>(null)
+  const [googleBusy, setGoogleBusy] = useState(false)
   const [needsCode, setNeedsCode] = useState(false)
   const {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
-  } = useForm<Form>({ resolver: zodResolver(schema) })
+  } = useForm<Form>({ resolver: zodResolver(schema), mode: 'onTouched' })
 
   return (
     <div className="mx-auto max-w-md px-4 py-12">
@@ -99,7 +100,7 @@ export default function LoginPage() {
         {err && <p className="text-sm text-red-600">{err}</p>}
         <button
           type="submit"
-          disabled={isSubmitting}
+          disabled={isSubmitting || googleBusy}
           className="w-full rounded-md bg-indigo-600 text-white py-2 hover:bg-indigo-700 disabled:opacity-50"
         >
           {isSubmitting ? 'Signing in…' : 'Sign in'}
@@ -114,25 +115,28 @@ export default function LoginPage() {
           </div>
           <button
             type="button"
-            className="w-full rounded-md border border-slate-300 dark:border-slate-700 py-2 hover:bg-slate-50 dark:hover:bg-slate-800"
+            disabled={googleBusy || isSubmitting}
+            className="w-full rounded-md border border-slate-300 dark:border-slate-700 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
             onClick={async () => {
               setErr(null)
+              setGoogleBusy(true)
               try {
                 await loginWithGoogle()
                 nav(loc.state?.from ?? '/chat', { replace: true })
               } catch (e: unknown) {
                 setErr(errorMessage(e, 'Google sign-in failed'))
+                setGoogleBusy(false)
               }
             }}
           >
-            Continue with Google
+            {googleBusy ? 'Opening Google…' : 'Continue with Google'}
           </button>
         </>
       )}
       <p className="text-sm text-slate-500 mt-6 text-center">
         No account?{' '}
         <Link to="/register" className="text-indigo-600 hover:underline">
-          Create one
+          Create account
         </Link>
       </p>
     </div>

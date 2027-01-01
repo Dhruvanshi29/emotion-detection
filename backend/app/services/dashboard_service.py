@@ -501,9 +501,11 @@ async def build_insights(
         ).scalar_one()
     )
     if j_now or j_prev:
-        arrow = "↑" if j_now > j_prev else ("↓" if j_now < j_prev else "→")
+        change = ", more" if j_now > j_prev else (", fewer" if j_now < j_prev else "")
         highlights.append(
-            f"Wrote {j_now} journal entr{'y' if j_now == 1 else 'ies'} this window {arrow} vs {j_prev} previously."
+            f"You wrote {j_now} journal entr{'y' if j_now == 1 else 'ies'}{change} than in the {window_days} days before."
+            if change
+            else f"You wrote {j_now} journal entr{'y' if j_now == 1 else 'ies'}, the same as in the {window_days} days before."
         )
 
     x_now = int(
@@ -518,7 +520,7 @@ async def build_insights(
         ).scalar_one()
     )
     if x_now:
-        highlights.append(f"Completed {x_now} wellness exercise session(s).")
+        highlights.append(f"You finished {x_now} wellness exercise{'' if x_now == 1 else 's'}.")
 
     top_cat_row = (
         await db.execute(
@@ -536,7 +538,7 @@ async def build_insights(
     ).first()
     top_category = top_cat_row[0] if top_cat_row else None
     if top_category:
-        highlights.append(f"Most-used exercise category: {top_category}.")
+        highlights.append(f"You turned to {top_category} exercises most.")
 
     emo_rows = list(
         (
@@ -554,8 +556,8 @@ async def build_insights(
         top_emotion, n = counter.most_common(1)[0]
         pct = round(100.0 * n / len(emo_rows), 1)
         highlights.append(
-            f"Most frequent signal: {top_emotion} ({pct}% of {len(emo_rows)} events). "
-            "This is an AI-generated pattern, not a diagnosis."
+            f"Of the feelings Saaya noticed, {top_emotion} came up most ({pct:.0f}%). "
+            "This is a pattern found by AI, not a diagnosis."
         )
 
     activity_dates = await _activity_dates(
@@ -564,8 +566,8 @@ async def build_insights(
     current_streak, longest = _compute_streaks(activity_dates, today=now.date())
     if longest:
         highlights.append(
-            f"Longest activity streak in the last {max(window_days, 30)} days: "
-            f"{longest} day(s) (currently {current_streak})."
+            f"Your longest run was {longest} day{'' if longest == 1 else 's'} in a row "
+            f"in the last {max(window_days, 30)} days."
         )
 
     return {

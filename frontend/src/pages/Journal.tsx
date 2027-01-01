@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { HelpCard } from '../components/HelpLines'
+import { Skeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { useDraft } from '../lib/draft'
+import { deleteWithUndo, useHidden } from '../lib/notice'
 
 type Analysis = {
   summary: string
@@ -110,7 +112,6 @@ export default function JournalPage() {
     setEditingId(null)
     setListOpen(false)
     analyze.reset()
-    del.reset()
   }
 
   function editEntry(entry: EntryDetail) {
@@ -171,16 +172,13 @@ export default function JournalPage() {
     },
   })
 
-  const del = useMutation({
-    mutationFn: async () => {
-      if (!selectedId) return
-      await api.delete(`/journal/${selectedId}`)
-    },
-    onSuccess: async () => {
-      openCompose()
-      await qc.invalidateQueries({ queryKey: ['journal', 'list'] })
-    },
-  })
+  const hidden = useHidden()
+  const entries = list.data?.filter((e) => !hidden.has(e.id))
+
+  function removeEntry(entry: EntryDetail) {
+    openCompose()
+    deleteWithUndo({ id: entry.id, path: `/journal/${entry.id}`, text: 'Journal entry deleted.', onDone: () => void qc.invalidateQueries({ queryKey: ['journal', 'list'] }) })
+  }
 
   return (
     <div className="mx-auto max-w-6xl h-[calc(100vh-132px)] max-[820px]:h-[calc(100dvh-190px)] min-h-[420px] flex sm:gap-2">
@@ -194,21 +192,21 @@ export default function JournalPage() {
         </button>
 
         {list.isLoading && (
-          <div className="text-sm text-slate-500 px-2">Loading…</div>
+          <Skeleton />
         )}
         {list.isError && (
           <div className="text-sm text-red-600 px-2">
             Couldn't load your journal.
           </div>
         )}
-        {list.data && list.data.length === 0 && (
+        {entries?.length === 0 && (
           <div className="text-sm text-slate-500 italic px-2">
-            No entries yet. Start with a small check-in.
+            No entries yet. Start with a single sentence.
           </div>
         )}
 
         <div className="overflow-y-auto space-y-1 text-sm">
-          {list.data?.map((e) => (
+          {entries?.map((e) => (
             <button
               key={e.id}
               onClick={() => openEntry(e.id)}
@@ -268,14 +266,10 @@ export default function JournalPage() {
             actionError={
               analyze.isError
                 ? errorMessage(analyze.error, 'A new reflection could not be made.')
-                : del.isError
-                  ? errorMessage(del.error, 'This entry could not be deleted.')
-                  : null
+                : null
             }
             onAnalyze={() => analyze.mutate()}
-            onDelete={() => {
-              if (confirm('Delete this journal entry?')) del.mutate()
-            }}
+            onDelete={() => detail.data && removeEntry(detail.data)}
             onEdit={() => detail.data && editEntry(detail.data)}
           />
         )}
@@ -342,30 +336,25 @@ function ComposePanel(props: {
 
         <div>
           <span id="journal-mood" className="block text-sm mb-2">Mood (optional)</span>
-          <div role="group" aria-labelledby="journal-mood" className="flex gap-2">
+          <div role="group" aria-labelledby="journal-mood" className="grid max-w-md grid-cols-5 gap-2">
             {[1, 2, 3, 4, 5].map((n) => (
               <button
                 key={n}
                 type="button"
                 onClick={() => setDraft({ ...draft, mood: mood === n ? null : n })}
                 className={
-                  'rounded-md border px-3 py-2 text-lg transition ' +
+                  'relative grid justify-items-center gap-1 rounded-md border px-1 py-2 text-sm transition ' +
                   (mood === n
                     ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950'
                     : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800')
                 }
-                title={MOOD_LABELS[n]}
-                aria-label={MOOD_LABELS[n]}
                 aria-pressed={mood === n}
               >
-                {moodEmoji(n)}
+                <span aria-hidden="true" className="text-xl">{moodEmoji(n)}</span>
+                {MOOD_LABELS[n]}
+                {mood === n && <span aria-hidden="true" className="absolute right-1 top-0.5 text-xs">✓</span>}
               </button>
             ))}
-            {mood !== null && (
-              <span className="self-center text-sm text-slate-500">
-                {MOOD_LABELS[mood]}
-              </span>
-            )}
           </div>
         </div>
 
@@ -382,24 +371,25 @@ function ComposePanel(props: {
           />
         </div>
 
-        {error && <div className="text-sm text-red-600">{error}</div>}
+      </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={onSubmit}
-            disabled={!canSubmit}
-            className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700 disabled:opacity-50"
-          >
-            {submitting ? 'Saving…' : editing ? 'Save changes' : 'Save entry'}
-          </button>
-          {content.trim() && !submitting && (
-            <p className="text-sm text-slate-500">
-              Your words are kept in this tab until you save.{' '}
-              <button type="button" className="underline" onClick={() => confirm('Discard what you have written?') && setDraft(null)}>{editing ? 'Undo my changes' : 'Discard'}</button>
-            </p>
-          )}
-        </div>
+      {/* Stays at the bottom of the panel, however long the entry gets. */}
+      <div className="sticky -bottom-4 -mx-2 mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200 bg-[#f7f4ec] px-2 py-3 dark:border-slate-800 dark:bg-[#10201b]">
+        <button
+          type="button"
+          onClick={onSubmit}
+          disabled={!canSubmit}
+          className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700 disabled:opacity-50"
+        >
+          {submitting ? 'Saving…' : editing ? 'Save changes' : 'Save entry'}
+        </button>
+        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+        {content.trim() && !submitting && (
+          <p className="text-sm text-slate-500">
+            Draft kept in this tab.{' '}
+            <button type="button" className="underline" onClick={() => confirm('Discard what you have written?') && setDraft(null)}>{editing ? 'Undo my changes' : 'Discard'}</button>
+          </p>
+        )}
       </div>
     </div>
   )
@@ -418,7 +408,7 @@ function ViewPanel(props: {
   const { entry, loading, error, analyzing, actionError, onAnalyze, onDelete, onEdit } = props
 
   if (loading) {
-    return <div className="p-6 text-slate-500">Loading…</div>
+    return <div className="px-2 max-w-3xl w-full mx-auto"><Skeleton /></div>
   }
   if (error) {
     return (
@@ -476,16 +466,13 @@ function ViewPanel(props: {
             onClick={onAnalyze}
             disabled={analyzing}
             className="rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-            title="Regenerate the AI reflection"
           >
-            {analyzing ? 'Reflecting…' : 'Re-reflect'}
+            {analyzing ? 'Reflecting…' : 'New reflection'}
           </button>
-          <button
-            onClick={onDelete}
-            className="rounded-md border border-red-300 text-red-700 dark:border-red-800 dark:text-red-400 px-3 py-1.5 text-sm hover:bg-red-50 dark:hover:bg-red-950"
-          >
-            Delete
-          </button>
+          <button type="button" popoverTarget="entry-options" aria-label="More for this entry" className="rounded-md border border-slate-300 dark:border-slate-700 text-xl leading-none">⋯</button>
+          <div id="entry-options" popover="auto" className="options-menu">
+            <button type="button" popoverTarget="entry-options" onClick={onDelete} className="text-rose-700 dark:text-rose-300">Delete entry</button>
+          </div>
         </div>
       </header>
       {actionError && <p role="alert" className="mb-4 text-sm text-red-600">{actionError}</p>}

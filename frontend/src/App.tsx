@@ -8,11 +8,16 @@ import {
   Routes,
   useLocation,
   useNavigate,
+  useNavigationType,
 } from 'react-router-dom'
+import Icon, { type IconName } from './components/Icon'
 import { HelpButton } from './components/HelpLines'
+import SampleCheckIn from './components/SampleCheckIn'
+import { PageSkeleton } from './components/Skeleton'
 import { useAuth } from './lib/auth'
 import { useQuery } from '@tanstack/react-query'
 import { api } from './lib/api'
+import { dismissNotice, finishDelete, useNotice } from './lib/notice'
 import { useRealtime } from './lib/realtime'
 
 const LoginPage = lazy(() => import('./pages/Login'))
@@ -34,26 +39,28 @@ const ForgotPasswordPage = lazy(() => import('./pages/ForgotPassword'))
 const ResetPasswordPage = lazy(() => import('./pages/ResetPassword'))
 const VerifyEmailPage = lazy(() => import('./pages/VerifyEmail'))
 
-type NavItem = { to: string; label: string; glyph: string; end?: boolean }
+const PrivacyPolicyPage = lazy(() => import('./pages/Legal').then((m) => ({ default: m.PrivacyPolicyPage })))
+const TermsPage = lazy(() => import('./pages/Legal').then((m) => ({ default: m.TermsPage })))
+const ContactPage = lazy(() => import('./pages/Legal').then((m) => ({ default: m.ContactPage })))
 
-const primaryNav: NavItem[] = [
-  { to: '/dashboard', label: 'Today', glyph: '⌂', end: true },
-  { to: '/chat', label: 'Companion', glyph: '◌' },
-  { to: '/journal', label: 'Journal', glyph: '✎' },
-  { to: '/wellness', label: 'Wellness', glyph: '◇' },
+type NavItem = { to: string; label: string; icon: IconName; end?: boolean }
+
+const mainNav: NavItem[] = [
+  { to: '/dashboard', label: 'Today', icon: 'home', end: true },
+  { to: '/chat', label: 'Chat', icon: 'chat' },
+  { to: '/journal', label: 'Journal', icon: 'journal' },
+  { to: '/wellness', label: 'Wellness', icon: 'wellness' },
+  { to: '/therapists', label: 'Find a therapist', icon: 'people' },
 ]
-const checkInNav: NavItem[] = [
-  { to: '/voice', label: 'Voice check-in', glyph: '∿' },
-  { to: '/video', label: 'Face check-in', glyph: '◎' },
+const moreNav: NavItem[] = [
+  { to: '/voice', label: 'Voice reflection', icon: 'mic' },
+  { to: '/video', label: 'Face reflection', icon: 'face' },
+  { to: '/reminders', label: 'Reminders', icon: 'bell' },
+  { to: '/memory', label: 'Memory', icon: 'memory' },
 ]
-const supportNav: NavItem[] = [
-  { to: '/therapists', label: 'Find a therapist', glyph: '♡' },
-  { to: '/reminders', label: 'Reminders', glyph: '◫' },
-  { to: '/memory', label: 'Memory', glyph: '◈' },
-]
-const settingsNav: NavItem[] = [
-  { to: '/privacy', label: 'Privacy & safety', glyph: '⌾' },
-  { to: '/profile', label: 'Profile', glyph: '○' },
+const accountNav: NavItem[] = [
+  { to: '/profile', label: 'Profile', icon: 'user' },
+  { to: '/privacy', label: 'Privacy & safety', icon: 'shield' },
 ]
 
 function Brand({ compact = false }: { compact?: boolean }) {
@@ -63,6 +70,32 @@ function Brand({ compact = false }: { compact?: boolean }) {
       {!compact && <span className="brand-name">Saaya</span>}
     </Link>
   )
+}
+
+const TITLES: Record<string, string> = {
+  '/login': 'Sign in',
+  '/register': 'Create account',
+  '/forgot-password': 'Reset your password',
+  '/reset-password': 'Choose a new password',
+  '/verify-email': 'Confirm your email',
+  '/onboarding': 'Getting started',
+  '/privacy-policy': 'Privacy policy',
+  '/terms': 'Terms of use',
+  '/contact': 'Contact',
+  ...Object.fromEntries([...mainNav, ...moreNav, ...accountNav].map((item) => [item.to, item.label])),
+}
+
+/** A new page starts at its top and names the browser tab. Back keeps its place. */
+function usePageChange() {
+  const { pathname } = useLocation()
+  const how = useNavigationType()
+  useEffect(() => {
+    const title = TITLES[pathname] ?? (pathname.startsWith('/therapists/') ? 'Find a therapist' : null)
+    document.title = title ? `${title} · Saaya` : 'Saaya — room to breathe'
+    if (how !== 'POP') window.scrollTo({ top: 0, behavior: 'instant' })
+    // Only a change of page counts: a filter or an open chat must not jump.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname])
 }
 
 function RequireAuth({ children }: { children: ReactElement }) {
@@ -95,7 +128,7 @@ function PublicLayout() {
             {user ? (
               <Link className="button button--primary button--small" to="/dashboard">Open your space</Link>
             ) : (
-              <><Link to="/login">Sign in</Link><Link className="button button--primary button--small" to="/register">Get started</Link></>
+              <><Link to="/login">Sign in</Link><Link className="button button--primary button--small" to="/register">Create account</Link></>
             )}
           </nav>
         </div>
@@ -104,24 +137,19 @@ function PublicLayout() {
       <footer className="public-footer">
         <Brand />
         <p>Emotional support for everyday life. Not a replacement for professional care.</p>
-        <div><Link to="/privacy">Privacy</Link><span>·</span><Link to="/therapists">Professional support</Link></div>
+        <nav aria-label="Legal and contact"><Link to="/privacy-policy">Privacy policy</Link><Link to="/terms">Terms</Link><Link to="/contact">Contact</Link></nav>
       </footer>
     </div>
   )
 }
 
-function NavGroup({ title, items, collapsed }: { title: string; items: NavItem[]; collapsed: boolean }) {
-  return (
-    <div className="nav-group">
-      {!collapsed && <p className="nav-group__label">{title}</p>}
-      {items.map((item) => (
-        <NavLink key={item.to} to={item.to} end={item.end} title={collapsed ? item.label : undefined} className={({ isActive }) => `app-nav__link ${isActive ? 'is-active' : ''}`}>
-          <span className="app-nav__glyph" aria-hidden="true">{item.glyph}</span>
-          {!collapsed && <span>{item.label}</span>}
-        </NavLink>
-      ))}
-    </div>
-  )
+function NavLinks({ items, collapsed = false }: { items: NavItem[]; collapsed?: boolean }) {
+  return items.map((item) => (
+    <NavLink key={item.to} to={item.to} end={item.end} title={collapsed ? item.label : undefined} aria-label={collapsed ? item.label : undefined} className={({ isActive }) => `app-nav__link ${isActive ? 'is-active' : ''}`}>
+      <Icon name={item.icon} />
+      {!collapsed && <span>{item.label}</span>}
+    </NavLink>
+  ))
 }
 
 type NotificationItem = { id: string; title: string; body: string | null }
@@ -155,9 +183,36 @@ function NotificationToast({ latest, ready }: { latest?: NotificationItem; ready
   )
 }
 
+/** Says that something worked, with Undo where that is possible. */
+function NoticeToast() {
+  const notice = useNotice()
+  return (
+    <div role="status">
+      {notice && (
+        <div className="toast toast--notice">
+          <p>{notice.failed ? '' : '✓ '}{notice.text}</p>
+          {notice.undo && <button type="button" className="toast__undo" onClick={notice.undo}>Undo</button>}
+          <button type="button" aria-label="Dismiss" onClick={dismissNotice}>×</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** First steps, without the menu to get lost in. Help stays one tap away. */
+function OnboardingLayout() {
+  return (
+    <div className="onboarding-layout">
+      <header className="app-header"><Brand /><HelpButton /></header>
+      <main className="app-content"><Outlet /></main>
+    </div>
+  )
+}
+
 function AppShell() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const [collapsed, setCollapsed] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const live = useRealtime(user?.id)
@@ -171,7 +226,8 @@ function AppShell() {
     refetchInterval: live ? 300_000 : 30_000,
   })
   const unread = notifications.data?.unread ?? 0
-  const signOut = () => void logout().finally(() => navigate('/login'))
+  const closeAccount = () => document.getElementById('account-menu')?.hidePopover()
+  const signOut = () => void finishDelete().then(logout).finally(() => navigate('/login'))
 
   return (
     <div className={`app-shell ${collapsed ? 'app-shell--collapsed' : ''}`}>
@@ -181,51 +237,49 @@ function AppShell() {
           <button type="button" className="sidebar-toggle" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}>{collapsed ? '›' : '‹'}</button>
         </div>
         <nav className="app-nav" aria-label="Main navigation">
-          <NavGroup title="Your space" items={primaryNav} collapsed={collapsed} />
-          <NavGroup title="Check in" items={checkInNav} collapsed={collapsed} />
-          <NavGroup title="Support" items={supportNav} collapsed={collapsed} />
-          <NavGroup title="Settings" items={settingsNav} collapsed={collapsed} />
+          <NavLinks items={mainNav} collapsed={collapsed} />
+          <details className="app-nav__more" open={moreNav.some((item) => pathname === item.to) || undefined}>
+            <summary className="app-nav__link" title={collapsed ? 'More' : undefined} aria-label={collapsed ? 'More' : undefined}><Icon name="more" />{!collapsed && <span>More</span>}</summary>
+            <NavLinks items={moreNav} collapsed={collapsed} />
+          </details>
         </nav>
-        <div className="sidebar-user">
-          <Link to="/profile" className="user-avatar" aria-label="Open profile">{initial}</Link>
-          {!collapsed && <div className="sidebar-user__copy"><strong>{name}</strong><span>Your private space</span></div>}
-          {!collapsed && <button type="button" className="icon-button" aria-label="Sign out" onClick={signOut}>↗</button>}
-        </div>
       </aside>
       <div className="app-workspace">
         <header className="app-header">
-          <div><p className="app-header__eyebrow">Your private wellbeing space</p><p className="app-header__welcome">Take what you need today, {name}.</p></div>
+          <div className="app-header__brand"><Brand /></div>
+          <div className="app-header__greeting"><p className="app-header__eyebrow">Your private wellbeing space</p><p className="app-header__welcome">Take what you need today, {name}.</p></div>
           <div className="app-header__actions">
             <HelpButton />
             <span className={`live-chip ${live ? 'is-live' : ''}`} role="status" title={live ? 'Changes appear as they happen' : 'Trying to reconnect. Changes may appear late.'}><i aria-hidden="true" />{live ? 'Live' : 'Connecting…'}</span>
             <span className="privacy-chip"><span aria-hidden="true">●</span> Private by design</span>
-            <Link to="/reminders" className="icon-button notification-button" aria-label={unread ? `Open reminders, ${unread} unread` : 'Open reminders'}>◫{unread > 0 && <i />}</Link>
-            <Link to="/chat" className="button button--primary button--small">Start a check-in</Link>
+            <Link to="/reminders" className="icon-button notification-button" aria-label={unread ? `Open reminders, ${unread} unread` : 'Open reminders'}><Icon name="bell" />{unread > 0 && <i />}</Link>
+            <button type="button" className="user-avatar" popoverTarget="account-menu" aria-label={`Account menu for ${name}`}>{initial}</button>
+            <div id="account-menu" popover="auto" className="options-menu">
+              <p className="options-menu__who"><strong>{name}</strong><span>{user?.email}</span></p>
+              {accountNav.map((item) => (
+                <Link key={item.to} to={item.to} onClick={closeAccount}><Icon name={item.icon} />{item.label}</Link>
+              ))}
+              <button type="button" onClick={signOut}><Icon name="signOut" />Sign out</button>
+            </div>
           </div>
         </header>
         <main className="app-content"><Suspense fallback={<PageSkeleton />}><Outlet /></Suspense></main>
       </div>
+      <NoticeToast />
       <NotificationToast latest={notifications.data?.items[0]} ready={notifications.isSuccess} />
       {moreOpen && (
         <nav id="mobile-more" className="mobile-more" aria-label="More pages" onClick={() => setMoreOpen(false)}>
-          {[...checkInNav, ...supportNav, ...settingsNav].map((item) => (
-            <NavLink key={item.to} to={item.to} className={({ isActive }) => `app-nav__link ${isActive ? 'is-active' : ''}`}><span className="app-nav__glyph" aria-hidden="true">{item.glyph}</span>{item.label}</NavLink>
-          ))}
-          <button type="button" className="app-nav__link" onClick={signOut}><span className="app-nav__glyph" aria-hidden="true">↗</span>Sign out</button>
+          <NavLinks items={[mainNav[4], ...moreNav]} />
         </nav>
       )}
       <nav className="mobile-nav" aria-label="Mobile navigation">
-        {primaryNav.map((item) => (
-          <NavLink key={item.to} to={item.to} onClick={() => setMoreOpen(false)} className={({ isActive }) => isActive ? 'is-active' : ''}><span aria-hidden="true">{item.glyph}</span><small>{item.label === 'Companion' ? 'Chat' : item.label}</small></NavLink>
+        {mainNav.slice(0, 4).map((item) => (
+          <NavLink key={item.to} to={item.to} onClick={() => setMoreOpen(false)} className={({ isActive }) => isActive ? 'is-active' : ''}><Icon name={item.icon} /><small>{item.label}</small></NavLink>
         ))}
-        <button type="button" aria-expanded={moreOpen} aria-controls="mobile-more" className={moreOpen ? 'is-active' : ''} onClick={() => setMoreOpen((open) => !open)}><span aria-hidden="true">⋯</span><small>More</small></button>
+        <button type="button" aria-expanded={moreOpen} aria-controls="mobile-more" className={moreOpen ? 'is-active' : ''} onClick={() => setMoreOpen((open) => !open)}><Icon name="more" /><small>More</small></button>
       </nav>
     </div>
   )
-}
-
-function PageSkeleton() {
-  return <div className="page-skeleton" aria-label="Loading page"><div className="skeleton skeleton--title" /><div className="skeleton skeleton--copy" /><div className="skeleton-grid"><div className="skeleton skeleton--card" /><div className="skeleton skeleton--card" /></div></div>
 }
 
 function Home() {
@@ -239,20 +293,14 @@ function Home() {
           <h1>Your feelings deserve<br /><em>room to breathe.</em></h1>
           <p>Saaya brings reflection, emotional insights, and grounded support into one calm, private space—available whenever you need it.</p>
           <div className="hero__actions">
-            <Link className="button button--primary button--large" to={user ? '/dashboard' : '/register'}>{user ? 'Return to your space' : 'Begin your first check-in'} <span>→</span></Link>
-            <Link className="button button--ghost button--large" to={user ? '/journal' : '/login'}>{user ? 'Open your journal' : 'I already have an account'}</Link>
+            <Link className="button button--primary button--large" to={user ? '/dashboard' : '/register'}>{user ? 'Return to your space' : 'Create account'} <span>→</span></Link>
+            <Link className="button button--ghost button--large" to={user ? '/journal' : '/login'}>{user ? 'Open your journal' : 'Sign in'}</Link>
           </div>
           <div className="hero__trust"><span>⌾ Your data stays under your control</span><span>◇ Designed with emotional safety in mind</span></div>
         </div>
-        <div className="hero-visual" aria-label="An example emotional check-in">
+        <div className="hero-visual">
           <div className="hero-visual__orbit hero-visual__orbit--outer" /><div className="hero-visual__orbit hero-visual__orbit--inner" />
-          <div className="mood-card">
-            <span className="mood-card__label">A moment for you</span><h2>How are you arriving?</h2><p>No right answer. Just notice what is here.</p>
-            <div className="mood-scale">{['Heavy', 'Tender', 'Steady', 'Light'].map((mood, index) => <button key={mood} className={index === 2 ? 'is-selected' : ''}><i />{mood}</button>)}</div>
-            <div className="mood-card__footer"><span>Today, 8:42 AM</span><strong>Continue gently →</strong></div>
-          </div>
-          <div className="floating-note floating-note--top"><span>7 day rhythm</span><strong>Showing up counts.</strong></div>
-          <div className="floating-note floating-note--bottom"><i>∿</i><span><small>A calmer pattern</small><strong>Your evenings feel steadier</strong></span></div>
+          <SampleCheckIn signedIn={!!user} />
         </div>
       </section>
       <section className="approach" id="how-it-helps">
@@ -268,7 +316,7 @@ function Home() {
         <div><span className="eyebrow eyebrow--light"><i /> Privacy is part of care</span><h2>What you share is yours.</h2><p>Emotional wellbeing is deeply personal. Saaya gives you clear consent controls, transparent activity history, and the ability to export or delete your data.</p></div>
         <div className="privacy-list"><span><i>✓</i>Granular camera, microphone, and memory controls</span><span><i>✓</i>No hidden use of your private reflections</span><span><i>✓</i>Export or delete your information at any time</span></div>
       </section>
-      <section className="final-cta"><span className="eyebrow"><i /> Start where you are</span><h2>You do not have to have<br />the words yet.</h2><p>A quiet place to begin is enough.</p><Link className="button button--primary button--large" to={user ? '/dashboard' : '/register'}>Create your private space <span>→</span></Link></section>
+      <section className="final-cta"><span className="eyebrow"><i /> Start where you are</span><h2>You do not have to have<br />the words yet.</h2><p>A quiet place to begin is enough.</p><Link className="button button--primary button--large" to={user ? '/dashboard' : '/register'}>{user ? 'Return to your space' : 'Create account'} <span>→</span></Link></section>
     </>
   )
 }
@@ -278,12 +326,14 @@ function NotFound() {
 }
 
 export default function App() {
+  usePageChange()
   return (
     <Suspense fallback={<LoadingScreen />}>
       <Routes>
-        <Route element={<PublicLayout />}><Route path="/" element={<Home />} /><Route path="/login" element={<LoginPage />} /><Route path="/register" element={<RegisterPage />} /><Route path="/forgot-password" element={<ForgotPasswordPage />} /><Route path="/reset-password" element={<ResetPasswordPage />} /><Route path="/verify-email" element={<VerifyEmailPage />} /></Route>
+        <Route element={<PublicLayout />}><Route path="/" element={<Home />} /><Route path="/login" element={<LoginPage />} /><Route path="/register" element={<RegisterPage />} /><Route path="/forgot-password" element={<ForgotPasswordPage />} /><Route path="/reset-password" element={<ResetPasswordPage />} /><Route path="/verify-email" element={<VerifyEmailPage />} /><Route path="/privacy-policy" element={<PrivacyPolicyPage />} /><Route path="/terms" element={<TermsPage />} /><Route path="/contact" element={<ContactPage />} /></Route>
+        <Route element={<RequireAuth><OnboardingLayout /></RequireAuth>}><Route path="/onboarding" element={<OnboardingPage />} /></Route>
         <Route element={<RequireAuth><AppShell /></RequireAuth>}>
-          <Route path="/onboarding" element={<OnboardingPage />} /><Route path="/dashboard" element={<DashboardPage />} /><Route path="/chat" element={<ChatPage />} /><Route path="/journal" element={<JournalPage />} /><Route path="/voice" element={<VoicePage />} /><Route path="/video" element={<VideoPage />} /><Route path="/wellness" element={<WellnessPage />} /><Route path="/therapists" element={<TherapistsPage />} /><Route path="/therapists/:slug" element={<TherapistProfilePage />} /><Route path="/reminders" element={<RemindersPage />} /><Route path="/memory" element={<MemoryPage />} /><Route path="/privacy" element={<PrivacyPage />} /><Route path="/profile" element={<ProfilePage />} /><Route path="*" element={<NotFound />} />
+          <Route path="/dashboard" element={<DashboardPage />} /><Route path="/chat" element={<ChatPage />} /><Route path="/journal" element={<JournalPage />} /><Route path="/voice" element={<VoicePage />} /><Route path="/video" element={<VideoPage />} /><Route path="/wellness" element={<WellnessPage />} /><Route path="/therapists" element={<TherapistsPage />} /><Route path="/therapists/:slug" element={<TherapistProfilePage />} /><Route path="/reminders" element={<RemindersPage />} /><Route path="/memory" element={<MemoryPage />} /><Route path="/privacy" element={<PrivacyPage />} /><Route path="/profile" element={<ProfilePage />} /><Route path="*" element={<NotFound />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

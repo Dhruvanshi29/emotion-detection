@@ -63,6 +63,7 @@ test('reloading keeps you signed in, using one renewal', async ({ page }) => {
 test('a new password that does not match is never sent', async ({ page }) => {
   const calls = await signedIn(page)
   await page.goto('/profile')
+  await page.getByText('Change password').click()
   await page.locator('input[name=current]').fill('old-password')
   await page.locator('input[name=next]').fill('new-password')
   await page.locator('input[name=confirm]').fill('different')
@@ -75,7 +76,7 @@ test('a message that fails to send is kept', async ({ page }) => {
   await signedIn(page)
   await page.goto('/chat')
   await page.getByLabel('Your message').fill('something that matters')
-  await page.getByRole('button', { name: 'Share' }).click()
+  await page.getByRole('button', { name: 'Send' }).click()
   await expect(page.getByRole('alert')).toBeVisible()
   await expect(page.getByLabel('Your message')).toHaveValue('something that matters')
 })
@@ -85,7 +86,7 @@ test('leaving the voice page discards the recording', async ({ page }) => {
   await page.goto('/voice')
   await page.getByRole('button', { name: 'Start speaking' }).click()
   await expect(page.getByRole('button', { name: 'Finish & reflect' })).toBeVisible()
-  await page.getByRole('link', { name: 'Start a check-in' }).or(page.locator('.mobile-nav a[href="/chat"]')).locator('visible=true').first().click()
+  await page.locator('a[href="/chat"]').locator('visible=true').first().click()
   await expect(page.getByPlaceholder(/Share as much/)).toBeVisible()
   await page.waitForTimeout(500)
   expect(calls).not.toContain('POST /emotion/audio')
@@ -195,9 +196,8 @@ test('a journal draft survives leaving the page, until you sign out', async ({ p
   await page.goto('/reminders')
   await page.goto('/journal')
   await expect(page.getByLabel('How you feel')).toHaveValue('Something private')
-  const more = page.getByRole('button', { name: 'More' })
-  if (await more.isVisible()) await more.click()
-  await page.getByRole('button', { name: 'Sign out' }).locator('visible=true').click()
+  await page.getByRole('button', { name: /Account menu/ }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page).toHaveURL(/login/)
   expect(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith('draft:')))).toEqual([])
 })
@@ -254,6 +254,144 @@ test('the authenticator code is asked for only when needed', async ({ page }) =>
   await expect(page.getByLabel('Authenticator code')).toBeFocused()
 })
 
+const memory = { id: 'm1', kind: 'fact', title: 'Evening walks', content: 'They help me sleep', source: 'manual', source_ref_id: null, tags: null, importance: 0.5, pinned: false, is_active: true, embedding_model: null, created_at: '2026-12-30T09:00:00Z', updated_at: '2026-12-30T09:00:00Z' }
+
+test('a deleted memory can be brought back, and is only deleted after that', async ({ page }) => {
+  const calls = await signedIn(page, {
+    ...filled,
+    'GET /memory': { items: [memory], total: 1 },
+    'DELETE /memory/m1': (route: Route) => route.fulfill({ status: 204, body: '' }),
+  })
+  await page.goto('/memory')
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.getByText('They help me sleep')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Undo' }).click()
+  await expect(page.getByText('They help me sleep')).toBeVisible()
+  expect(calls).not.toContain('DELETE /memory/m1')
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await page.getByRole('button', { name: 'Dismiss' }).click()
+  await expect.poll(() => calls).toContain('DELETE /memory/m1')
+})
+
+test('a delete still happens when the page is left at once', async ({ page }) => {
+  const calls = await signedIn(page, {
+    ...filled,
+    'GET /memory': { items: [memory], total: 1 },
+    'DELETE /memory/m1': (route: Route) => route.fulfill({ status: 204, body: '' }),
+  })
+  await page.goto('/memory')
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(() => calls).toContain('DELETE /memory/m1')
+})
+
+test('memories and reminders can be edited', async ({ page }) => {
+  const sent: unknown[] = []
+  const save = (route: Route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ json: {} }) }
+  await signedIn(page, {
+    ...filled,
+    'GET /memory': { items: [memory], total: 1 },
+    'PATCH /memory/m1': save,
+    'GET /reminders': { total: 1, items: [{ id: 'r9', title: 'Breathe', message: null, kind: 'custom', recurrence: 'weekly', weekdays: [1], time_of_day: '20:00', timezone: 'Europe/Paris', start_date: null, end_date: null, is_active: true, next_fire_at: null, last_fired_at: null, fire_count: 0, created_at: '2026-12-30T09:00:00Z', updated_at: '2026-12-30T09:00:00Z' }] },
+    'PATCH /reminders/r9': save,
+  })
+  await page.goto('/memory')
+  await page.getByRole('button', { name: 'Edit Evening walks' }).click()
+  await page.getByLabel('Title').fill('Night walks')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('Memory changed.')).toBeVisible()
+  await page.goto('/reminders')
+  await page.getByRole('button', { name: 'Edit Breathe' }).click()
+  await expect(page.getByLabel('Time zone')).toHaveValue('Europe/Paris')
+  await page.getByLabel('Time', { exact: true }).fill('21:30')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('Reminder changed.')).toBeVisible()
+  expect(sent).toMatchObject([{ title: 'Night walks', kind: 'fact' }, { time_of_day: '21:30', weekdays: [1], timezone: 'Europe/Paris' }])
+})
+
+test('a one-time reminder cannot be set in the past', async ({ page }) => {
+  await signedIn(page, filled)
+  await page.goto('/reminders')
+  await page.getByLabel('Title').fill('Too late')
+  await page.getByLabel('Recurrence').selectOption('once')
+  await page.getByLabel('Date').fill('2020-01-01')
+  await expect(page.getByText('That time has passed')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add reminder' })).toBeDisabled()
+})
+
+test('chats can be searched, and archived ones brought back', async ({ page }) => {
+  let archived = true
+  const chat = (id: string, title: string, gone: boolean) => ({ id, title, archived: gone, created_at: '2026-11-02T09:00:00Z', updated_at: new Date().toISOString() })
+  await signedIn(page, {
+    ...filled,
+    'GET /chat/conversations': (route: Route) => route.fulfill({ json: [chat('c1', 'Work worries', false), chat('c2', 'Old sadness', archived)] }),
+    'GET /chat/conversations/c2': { ...chat('c2', 'Old sadness', true), messages: [] },
+    'PATCH /chat/conversations/c2': (route: Route) => { archived = route.request().postDataJSON().archived; return route.fulfill({ json: chat('c2', 'Old sadness', archived) }) },
+  })
+  await page.goto('/chat')
+  await expect(page.getByLabel('Your message')).toBeVisible()
+  const list = page.getByRole('button', { name: /Conversations/ })
+  if (await list.isVisible()) await list.click()
+  await expect(page.getByRole('heading', { name: 'Today' })).toBeVisible()
+  await page.getByLabel('Search conversations by title').fill('nothing like it')
+  await expect(page.getByText('No title matches that.')).toBeVisible()
+  await page.getByLabel('Search conversations by title').fill('')
+  await page.getByRole('button', { name: 'Archived (1)' }).click()
+  await page.getByRole('button', { name: 'Old sadness' }).click()
+  await page.getByRole('button', { name: 'Conversation options' }).click()
+  await page.getByRole('button', { name: 'Restore conversation' }).click()
+  await expect.poll(() => archived).toBe(false)
+})
+
+test('a starter fills the box, and nothing is sent yet', async ({ page }) => {
+  const calls = await signedIn(page, filled)
+  await page.goto('/chat')
+  await page.getByRole('button', { name: 'I feel overwhelmed' }).click()
+  await expect(page.getByLabel('Your message')).toHaveValue('I feel overwhelmed')
+  await expect(page.getByLabel('Your message')).toBeFocused()
+  expect(calls.filter((c) => c.startsWith('POST /chat'))).toEqual([])
+})
+
+test('therapist choices stay in the address and can be cleared', async ({ page }) => {
+  await signedIn(page, filled)
+  await page.goto('/therapists')
+  await expect(page.getByText('Test Person')).toBeVisible()
+  const filters = page.getByRole('button', { name: /Filters and sorting/ })
+  if (await filters.isVisible()) await filters.click()
+  await page.getByLabel('Country').selectOption('IN')
+  await expect(page).toHaveURL(/country=IN/)
+  await page.reload()
+  await expect(page.getByLabel('Country')).toHaveValue('IN')
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(page).toHaveURL(/therapists$/)
+})
+
+test.describe('in India', () => {
+  test.use({ timezoneId: 'Asia/Kolkata' })
+  test('a therapist in New York shows hours in your own time', async ({ page }) => {
+    await signedIn(page, {
+      ...filled,
+      'GET /therapists/jo': { id: 't', slug: 'jo', full_name: 'Jo Park', title: 'Counsellor', bio: 'Hi', photo_url: null, country_code: 'US', city: null, timezone: 'America/New_York', session_price_min: null, session_price_max: null, currency: 'USD', offers_online: true, offers_in_person: false, accepts_new_clients: true, specializations: [], languages: ['en'], availability: [{ weekday: 6, start_minute: 1020, end_minute: 1140 }], verification: null, verified: true, verification_status: 'verified', contact_email: 'jo@example.com', website_url: null, disclaimer: 'Check first.' },
+    })
+    await page.goto('/therapists/jo')
+    // Sunday 17:00 in New York is early Monday in India, half an hour later in winter.
+    await expect(page.getByText(/^Mon(02:30 – 04:30|03:30 – 05:30)$/)).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Send an email' })).toBeInViewport()
+  })
+})
+
+test('onboarding has no menu, and a refresh keeps the step', async ({ page }) => {
+  await signedIn(page, filled)
+  await page.goto('/onboarding')
+  await expect(page.locator('.mobile-nav, .app-sidebar')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.reload()
+  await expect(page.getByText('Step 2 of 2')).toBeVisible()
+})
+
 for (const path of ['dashboard', 'chat?c=c1', 'journal', 'voice', 'video', 'wellness', 'therapists', 'reminders', 'memory', 'privacy', 'profile', 'onboarding']) {
   for (const theme of ['light', 'dark']) {
     test(`/${path} is readable and tappable in ${theme}`, async ({ page }) => {
@@ -268,7 +406,7 @@ for (const path of ['dashboard', 'chat?c=c1', 'journal', 'voice', 'video', 'well
           const { width, height } = el.getBoundingClientRect()
           if (width && (width < 43.5 || height < 43.5)) found.push(`small: ${el.textContent?.trim().slice(0, 30)} ${Math.round(width)}x${Math.round(height)}`)
         }
-        for (const el of document.querySelectorAll<HTMLElement>('.app-shell *:not([aria-hidden=true])')) {
+        for (const el of document.querySelectorAll<HTMLElement>(':is(.app-shell, .onboarding-layout) *:not([aria-hidden=true])')) {
           const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim())
           if (own && el.offsetWidth && parseFloat(getComputedStyle(el).fontSize) < 12) found.push(`tiny: ${el.textContent?.trim().slice(0, 30)}`)
         }

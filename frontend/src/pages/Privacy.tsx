@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { Skeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { useAction } from '../lib/useAction'
@@ -32,7 +33,7 @@ type AuditItem = {
 }
 
 const CONSENT_TOGGLES: { kind: keyof Omit<ConsentState, 'history'>; label: string; help: string }[] = [
-  { kind: 'mic', label: 'Microphone', help: 'Voice check-ins and transcription.' },
+  { kind: 'mic', label: 'Microphone', help: 'Voice reflections and transcription.' },
   { kind: 'camera', label: 'Camera', help: 'Opt-in facial expression analysis.' },
   { kind: 'memory', label: 'Memory', help: 'Let the companion remember details you share.' },
   { kind: 'data_processing', label: 'Data processing', help: 'Store activity for insights and dashboard.' },
@@ -43,7 +44,7 @@ const CATEGORIES = [
   { id: 'chat', label: 'Chat history' },
   { id: 'journal', label: 'Journal entries' },
   { id: 'emotion', label: 'Emotion signals' },
-  { id: 'voice', label: 'Voice check-ins' },
+  { id: 'voice', label: 'Voice reflections' },
   { id: 'facial', label: 'Facial signals' },
   { id: 'wellness', label: 'Wellness sessions' },
   { id: 'reminders', label: 'Reminders + notifications' },
@@ -153,13 +154,13 @@ export default function PrivacyPage() {
       )}
 
       {loading || !consent ? (
-        <div className="text-sm text-slate-500">Loading…</div>
+        <Skeleton />
       ) : (
         <div className="space-y-8">
           {/* Consent */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 p-4">
             <h2 className="text-sm font-semibold uppercase text-slate-500 mb-3">
-              Consent
+              What Saaya may use
             </h2>
             <ul className="divide-y divide-slate-200 dark:divide-slate-800">
               {CONSENT_TOGGLES.map(({ kind, label, help }) => {
@@ -172,7 +173,7 @@ export default function PrivacyPage() {
                   >
                     <div>
                       <div className="font-medium">{label}</div>
-                      <div className="text-xs text-slate-500">{help}</div>
+                      <div className="text-xs text-slate-500">{help}{kind === 'terms' && <> <Link to="/terms" className="underline">Read them</Link></>}</div>
                     </div>
                     <button
                       role="switch"

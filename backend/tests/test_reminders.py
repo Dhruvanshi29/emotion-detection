@@ -342,6 +342,12 @@ async def test_dispatch_marks_once_reminder_inactive(client, test_engine):
     assert body["next_fire_at"] is None
     assert body["fire_count"] == 1
 
+    # Giving it a new time brings it back.
+    moved = await client.patch(f"/reminders/{rid}", headers=h, json={"start_date": "2031-01-01"})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["is_active"] is True
+    assert moved.json()["next_fire_at"].startswith("2031-01-01T09:00")
+
 
 @pytest.mark.asyncio
 async def test_mark_notification_read(client, test_engine):

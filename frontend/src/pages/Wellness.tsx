@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
+import { PageSkeleton } from '../components/Skeleton'
 import { api, errorMessage } from '../lib/api'
+import { notify } from '../lib/notice'
 
 type Exercise = {
   id: string
@@ -85,7 +87,7 @@ function categoryChip(category: string) {
 function fmtSeconds(s: number): string {
   const m = Math.floor(s / 60)
   const r = s % 60
-  return m ? `${m}m${r ? ` ${r}s` : ''}` : `${r}s`
+  return m ? `${m} min${r ? ` ${r} s` : ''}` : `${r} seconds`
 }
 
 /** The timer opens where Start was; on a small screen, make sure all of it shows. */
@@ -183,13 +185,14 @@ export default function WellnessPage() {
       })
       setActiveSession(null)
       setEndsAt(null)
+      notify(`${activeSession.exercise_title} is done. Well done for taking the time.`)
       await load()
     } catch (e) {
       setError(errorMessage(e, 'Failed to complete'))
     }
   }
 
-  if (loading) return <div className="p-8 text-center">Loading…</div>
+  if (loading) return <PageSkeleton />
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 space-y-6">
@@ -218,6 +221,8 @@ export default function WellnessPage() {
             return (
               <button
                 key={kind}
+                type="button"
+                aria-pressed={on}
                 onClick={() => toggleGoal(kind, !on)}
                 className={`text-sm rounded-full px-3 py-1 border transition ${
                   on
@@ -225,7 +230,7 @@ export default function WellnessPage() {
                     : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                {label}
+                {on && <span aria-hidden="true">✓ </span>}{label}
               </button>
             )
           })}
@@ -241,12 +246,7 @@ export default function WellnessPage() {
                 Recommended for you
               </div>
               <div className="text-xs text-slate-500">
-                {recs.recent_dominant_emotion
-                  ? `Based on recent signal: ${recs.recent_dominant_emotion}`
-                  : 'Based on your goals'}
-                {recs.active_goals.length > 0
-                  ? ` · goals: ${recs.active_goals.join(', ')}`
-                  : ''}
+                Picked from your goals and how you have been feeling.
               </div>
             </div>
           </div>
@@ -264,14 +264,12 @@ export default function WellnessPage() {
                 <div className="text-sm text-slate-600 dark:text-slate-400 mt-1">
                   {r.exercise.summary}
                 </div>
-                <div className="text-xs text-slate-500 mt-2 flex items-center gap-2">
-                  <span>{fmtSeconds(r.exercise.duration_seconds)}</span>
-                  <span>·</span>
-                  <span>score {r.score.toFixed(2)}</span>
+                <div className="text-xs text-slate-500 mt-2">
+                  {fmtSeconds(r.exercise.duration_seconds)}
                 </div>
                 {r.reasons.length > 0 && (
                   <div className="text-xs text-slate-500 mt-1 italic">
-                    {r.reasons.join(' · ')}
+                    {(r.reasons[0][0].toUpperCase() + r.reasons.join(', ').slice(1))}.
                   </div>
                 )}
               </button>
@@ -389,7 +387,7 @@ export default function WellnessPage() {
                   <div className="font-medium">{s.exercise_title}</div>
                   <div className="text-xs text-slate-500">
                     {new Date(s.started_at).toLocaleString()}
-                    {s.completed_at ? ' · completed' : ' · in progress'}
+                    {s.completed_at ? ' · finished' : ' · not finished'}
                   </div>
                 </div>
                 {s.rating != null && (

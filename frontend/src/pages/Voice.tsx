@@ -218,7 +218,7 @@ export default function VoicePage() {
         <h1 className="text-2xl font-semibold mb-3">Speak only if it feels comfortable</h1>
         <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-5 text-sm">
           <p className="mb-3">
-            The voice check-in is off until you turn on <strong>microphone consent</strong>.
+            The voice reflection is off until you turn on <strong>microphone consent</strong>.
             You see the sound of your voice live on this device. When you finish,
             the recording is sent once to be written down, and is never stored.
           </p>
@@ -233,7 +233,7 @@ export default function VoicePage() {
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-8">
-      <h1 className="text-2xl font-semibold mb-2">A quiet voice check-in</h1>
+      <h1 className="text-2xl font-semibold mb-2">A quiet voice reflection</h1>
       <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
         A few words are enough. Pause whenever you need. These are gentle
         signals, not a diagnosis, and raw audio is never stored.
@@ -347,8 +347,8 @@ export default function VoicePage() {
         <h2 className="font-semibold">Recent voice moments</h2>
         <p className="mt-1 text-sm text-slate-500">Recordings are never saved. You can revisit only the private transcript and derived details.</p>
         <div className="mt-3 space-y-2">
-          {history.isError && <p className="text-sm text-red-600">Your earlier check-ins could not be loaded.</p>}
-          {history.data?.length === 0 && <p className="text-sm italic text-slate-500">No earlier voice check-ins.</p>}
+          {history.isError && <p className="text-sm text-red-600">Your earlier reflections could not be loaded.</p>}
+          {history.data?.length === 0 && <p className="text-sm italic text-slate-500">No earlier voice reflections.</p>}
           {history.data?.map((item) => (
             <article key={item.id} className="rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-slate-800 dark:bg-slate-900">
               <p className="line-clamp-2">{item.transcript}</p>

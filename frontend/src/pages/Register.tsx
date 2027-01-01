@@ -7,7 +7,7 @@ import { errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
 
 const schema = z.object({
-  email: z.string().email(),
+  email: z.string().email('Enter your email, like name@example.com'),
   password: z.string().min(8, 'At least 8 characters'),
   display_name: z.string().max(80).optional(),
   dob_year: z
@@ -26,7 +26,7 @@ export default function RegisterPage() {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
-  } = useForm<Form>({ resolver: zodResolver(schema) })
+  } = useForm<Form>({ resolver: zodResolver(schema), mode: 'onTouched' })
 
   return (
     <div className="mx-auto max-w-md px-4 py-12">
@@ -101,10 +101,11 @@ export default function RegisterPage() {
           disabled={isSubmitting}
           className="w-full rounded-md bg-indigo-600 text-white py-2 hover:bg-indigo-700 disabled:opacity-50"
         >
-          {isSubmitting ? 'Preparing your space…' : 'Create my private space'}
+          {isSubmitting ? 'Creating your account…' : 'Create account'}
         </button>
         <p className="text-sm text-slate-500">
-          By continuing you confirm that you are 18 or older and understand that Saaya is not emergency or medical care.
+          By continuing you confirm that you are 18 or older and understand that Saaya is not emergency or medical care. You also agree to the{' '}
+          <Link to="/terms" className="underline">terms</Link> and <Link to="/privacy-policy" className="underline">privacy policy</Link>.
         </p>
       </form>
       <p className="text-sm text-slate-500 mt-6 text-center">

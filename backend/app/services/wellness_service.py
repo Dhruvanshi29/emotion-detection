@@ -382,6 +382,13 @@ async def _recent_completions(
     return by_slug
 
 
+_GOAL_WORDS = {
+    "lift_mood": "lift your mood",
+    "sleep_better": "sleep better",
+    "general_wellbeing": "feel well in general",
+}
+
+
 def _score(
     ex: WellnessExercise,
     *,
@@ -395,25 +402,25 @@ def _score(
 
     if recent_emotion and recent_emotion in (ex.target_emotions or []):
         score += 2.0
-        reasons.append(f"matches recent {recent_emotion}")
+        reasons.append(f"chosen because {recent_emotion} came up lately")
 
     goal_bonus = 0.0
     for g in active_goals:
         if g in (ex.target_goals or []):
             goal_bonus += 1.2
-            reasons.append(f"supports goal: {g}")
+            reasons.append(f"fits your goal to {_GOAL_WORDS.get(g, g.replace('_', ' '))}")
         if _GOAL_TO_CATEGORY.get(g) == ex.category:
             goal_bonus += 0.3
     score += goal_bonus
 
     if recently_used:
         score -= 0.6
-        reasons.append("used recently — freshening picks")
+        reasons.append("you did this recently")
 
     if past_avg_rating is not None:
         score += 0.4 * (past_avg_rating - 3.0)
         if past_avg_rating >= 4:
-            reasons.append(f"you've rated this highly ({past_avg_rating:.1f}/5)")
+            reasons.append("you found this helpful before")
 
     return ScoredExercise(exercise=ex, score=round(score, 3), reasons=reasons)
 

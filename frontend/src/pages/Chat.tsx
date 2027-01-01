@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { HelpCard } from '../components/HelpLines'
 import { useSearchParams } from 'react-router-dom'
+import { Skeleton } from '../components/Skeleton'
 import { api, authorizedFetch, errorMessage } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { useDraft, writeDraft } from '../lib/draft'
@@ -45,6 +46,18 @@ const WELCOME: Msg = {
     "Hi. I’m here with you, and there’s no rush. You can share a feeling, a thought, or simply say you’re not sure where to begin.",
 }
 
+/** "Today", "Yesterday", "Last 7 days", then months. */
+function dayGroup(iso: string): string {
+  const then = new Date(iso)
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 86_400_000)
+  if (days <= 0) return 'Today'
+  if (days === 1) return 'Yesterday'
+  if (days < 7) return 'Last 7 days'
+  return then.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+}
+
+const STARTERS = ['I feel overwhelmed', 'Something is on my mind', 'Help me slow down', 'I do not know where to start']
+
 export default function ChatPage() {
   const qc = useQueryClient()
   const { user } = useAuth()
@@ -57,6 +70,7 @@ export default function ChatPage() {
   const [error, setError] = useState<string | null>(null)
   const [listOpen, setListOpen] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   // Names what is on screen, so a reply can tell whether it still belongs there.
   const slot = activeId ?? `draft-${draft}`
@@ -67,8 +81,15 @@ export default function ChatPage() {
 
   const convs = useQuery({
     queryKey: ['conversations'],
-    queryFn: async () => (await api.get<Conversation[]>('/chat/conversations')).data,
+    queryFn: async () => (await api.get<Conversation[]>('/chat/conversations?include_archived=true')).data,
   })
+
+  const [search, setSearch] = useState('')
+  const [showArchived, setShowArchived] = useState(false)
+  const archivedCount = convs.data?.filter((c) => c.archived).length ?? 0
+  const needle = search.trim().toLowerCase()
+  const listed = (convs.data ?? []).filter((c) => c.archived === showArchived && (c.title ?? 'Untitled').toLowerCase().includes(needle))
+  const isArchived = convs.data?.find((c) => c.id === activeId)?.archived ?? false
 
   const loadConversation = async (id: string) =>
     (await api.get<ConversationDetail>(`/chat/conversations/${id}`)).data
@@ -171,6 +192,16 @@ export default function ChatPage() {
     void change(() => api.patch(`/chat/conversations/${activeId}`, { archived: true }), 'This conversation could not be archived.')
   }
 
+  async function restoreActive() {
+    try {
+      await api.patch(`/chat/conversations/${activeId}`, { archived: false })
+      setShowArchived(false)
+    } catch (e) {
+      setError(errorMessage(e, 'This conversation could not be restored.'))
+    }
+    await qc.invalidateQueries({ queryKey: ['conversations'] })
+  }
+
   function deleteActive() {
     if (!confirm('Delete this conversation permanently?')) return
     void change(() => api.delete(`/chat/conversations/${activeId}`), 'This conversation could not be deleted.')
@@ -186,29 +217,48 @@ export default function ChatPage() {
         >
           + A fresh conversation
         </button>
-        <div className="overflow-y-auto space-y-1 text-sm">
+        {!!convs.data?.length && (
+          <input
+            type="search"
+            aria-label="Search conversations by title"
+            placeholder="Search by title"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="mb-3 w-full rounded-md border border-slate-300 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
+          />
+        )}
+        <div className="flex-1 overflow-y-auto space-y-1 text-sm">
           {convs.isError && <div className="text-red-600 px-2 py-3">Your conversations could not be loaded.</div>}
-          {convs.data?.length === 0 && (
+          {convs.isSuccess && listed.length === 0 && (
             <div className="text-slate-500 italic px-2 py-3">
-              Your conversations will rest here.
+              {needle ? 'No title matches that.' : showArchived ? 'Nothing is archived.' : 'Your conversations will rest here.'}
             </div>
           )}
-          {convs.data?.map((c) => (
-            <button
-              key={c.id}
-              onClick={() => open(c.id)}
-              className={
-                'w-full text-left rounded-md px-2 py-1.5 truncate ' +
-                (activeId === c.id
-                  ? 'bg-slate-200 dark:bg-slate-800'
-                  : 'hover:bg-slate-100 dark:hover:bg-slate-800')
-              }
-              title={c.title ?? 'Untitled'}
-            >
-              {c.title ?? 'Untitled'}
-            </button>
+          {listed.map((c, i) => (
+            <Fragment key={c.id}>
+              {(i === 0 || dayGroup(listed[i - 1].updated_at) !== dayGroup(c.updated_at)) && (
+                <h2 className="px-2 pt-3 text-xs font-semibold text-slate-500">{dayGroup(c.updated_at)}</h2>
+              )}
+              <button
+                onClick={() => open(c.id)}
+                className={
+                  'w-full text-left rounded-md px-2 py-1.5 truncate ' +
+                  (activeId === c.id
+                    ? 'bg-slate-200 dark:bg-slate-800'
+                    : 'hover:bg-slate-100 dark:hover:bg-slate-800')
+                }
+                title={c.title ?? 'Untitled'}
+              >
+                {c.title ?? 'Untitled'}
+              </button>
+            </Fragment>
           ))}
         </div>
+        {(archivedCount > 0 || showArchived) && (
+          <button type="button" onClick={() => setShowArchived((on) => !on)} className="mt-2 rounded-md px-2 text-left text-sm underline">
+            {showArchived ? '← Back to conversations' : `Archived (${archivedCount})`}
+          </button>
+        )}
       </aside>
 
       {/* Main */}
@@ -221,7 +271,9 @@ export default function ChatPage() {
             <>
               <button type="button" popoverTarget="chat-options" aria-label="Conversation options" className="ml-auto min-w-11 py-2 text-xl">⋯</button>
               <div id="chat-options" popover="auto" className="options-menu">
-                <button type="button" popoverTarget="chat-options" onClick={archiveActive}>Archive conversation</button>
+                {isArchived
+                  ? <button type="button" popoverTarget="chat-options" onClick={() => void restoreActive()}>Restore conversation</button>
+                  : <button type="button" popoverTarget="chat-options" onClick={archiveActive}>Archive conversation</button>}
                 <button type="button" popoverTarget="chat-options" onClick={deleteActive} className="text-rose-700 dark:text-rose-300">Delete conversation</button>
               </div>
             </>
@@ -258,7 +310,7 @@ export default function ChatPage() {
               {i === helpAt && <HelpCard />}
             </Fragment>
           ))}
-          {active.isPending && activeId && <div className="text-sm text-slate-500 px-2">Loading…</div>}
+          {active.isPending && activeId && <Skeleton />}
           {active.isError && <div className="text-sm text-red-600 px-2">This conversation could not be loaded.</div>}
           {sending && !sending.reply && (
             <div className="text-sm text-slate-500 italic px-2">Thinking…</div>
@@ -269,8 +321,26 @@ export default function ChatPage() {
             {error}
           </div>
         )}
+        {!activeId && !sending && !input && (
+          <div role="group" aria-label="Ways to begin" className="flex flex-wrap gap-2 px-2">
+            {STARTERS.map((text) => (
+              <button
+                key={text}
+                type="button"
+                onClick={() => {
+                  setInput(text)
+                  inputRef.current?.focus()
+                }}
+                className="rounded-full border border-slate-300 bg-white px-4 text-sm hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        )}
         <form onSubmit={submit} className="py-3 flex flex-wrap justify-end gap-2 px-2">
           <input
+            ref={inputRef}
             aria-label="Your message"
             maxLength={8000}
             value={input}
@@ -283,7 +353,7 @@ export default function ChatPage() {
             disabled={send.isPending || !input.trim()}
             className="rounded-md bg-indigo-600 text-white px-4 py-2 hover:bg-indigo-700 disabled:opacity-50"
           >
-            Share
+            {send.isPending ? 'Sending…' : 'Send'}
           </button>
         </form>
         <p className="text-xs text-slate-500 pb-3 text-center px-2">
